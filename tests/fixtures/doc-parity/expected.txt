@@ -1,0 +1,7 @@
+entrypoint :: missing-script|README.md:5|documented command npm run build:cli has no matching package.json script
+manager :: manager-mismatch|README.md|yarn is the locked package manager, but the documentation installs with npm
+missing-path :: missing-resource|README.md:3|documentation references a file that does not exist: scripts/setup.sh
+multi-lock :: multi-lockfile|lockfiles|more than one Node lockfile is present: npm, pnpm
+runtime-engine :: version-mismatch|README.md|documentation requires Node.js 14, but package.json engines pins >=18
+runtime-nvmrc :: version-mismatch|README.md|documentation requires Node.js 18, but .nvmrc pins 16
+runtime-python :: version-mismatch|README.md|documentation requires Python 3.8, but pyproject.toml requires-python pins >=3.11

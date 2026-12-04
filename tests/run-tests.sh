@@ -197,5 +197,97 @@ printf '# D\n\nRun `scripts/setup.sh` first.\n' >"$np/README.md"
 printf 'x\n' >"$np/scripts/setup.sh"
 assert_no_match "doc: untracked check off outside git" "$(doc_drift "$np" "$np/README.md")" "not tracked"
 
+# --- 13. documentation: narrowed-rule coverage -----------------------------------
+mkdir -p "$tmp/rules"
+cat >"$tmp/rules/README.md" <<'MD'
+# Rules
+
+A bare mention of `settings.local.json` is fine.
+A map or bundle `assets/app.js.map` and `assets/lib.min.js` is not source.
+Link text like `config/example.json` in [a link](https://example.com) is not a promise.
+Delete `old/legacy.json` when you are done.
+The config extension is `.orbit.yml`.
+MD
+rules=$(doc_drift "$tmp/rules" "$tmp/rules/README.md")
+assert_no_match "doc: bare filename not flagged"      "$rules" "settings.local.json"
+assert_no_match "doc: source map ignored"             "$rules" "app.js.map"
+assert_no_match "doc: minified bundle ignored"        "$rules" "lib.min.js"
+assert_no_match "doc: markdown link text ignored"     "$rules" "config/example.json"
+assert_no_match "doc: delete verb not flagged"        "$rules" "legacy.json"
+assert_no_match "doc: extension mention not flagged"  "$rules" "orbit.yml"
+
+mkdir -p "$tmp/rules/trim/scripts"
+printf '# T\n\nRun `./scripts/setup.sh.` first.\n' >"$tmp/rules/trim/README.md"
+assert_match "doc: leading ./ and trailing dot trimmed" \
+    "$(doc_drift "$tmp/rules/trim" "$tmp/rules/trim/README.md")" "scripts/setup.sh"
+
+mkdir -p "$tmp/rules/multi"
+printf '# M\n\n`npm install`\n' >"$tmp/rules/multi/README.md"
+printf '' >"$tmp/rules/multi/yarn.lock"
+printf '' >"$tmp/rules/multi/pnpm-lock.yaml"
+assert_match "doc: more than one Node lockfile flagged" \
+    "$(doc_drift "$tmp/rules/multi" "$tmp/rules/multi/README.md")" "more than one Node lockfile"
+
+mkdir -p "$tmp/rules/nvmrc"
+printf '# N\n\nRequires Node.js 18.\n' >"$tmp/rules/nvmrc/README.md"
+printf '16\n' >"$tmp/rules/nvmrc/.nvmrc"
+assert_match "doc: nvmrc pin vs documented runtime" \
+    "$(doc_drift "$tmp/rules/nvmrc" "$tmp/rules/nvmrc/README.md")" "nvmrc pins"
+
+mkdir -p "$tmp/rules/py"
+printf '# P\n\nThis project requires Python 3.8.\n' >"$tmp/rules/py/README.md"
+printf '[project]\nrequires-python = ">=3.11"\n' >"$tmp/rules/py/pyproject.toml"
+assert_match "doc: pyproject pin vs documented runtime" \
+    "$(doc_drift "$tmp/rules/py" "$tmp/rules/py/README.md")" "requires-python pins"
+
+mkdir -p "$tmp/rules/oneline"
+printf '# O\n\n`npm run build:cli`\n' >"$tmp/rules/oneline/README.md"
+printf '{\n  "scripts": { "build": "tsc" }\n}\n' >"$tmp/rules/oneline/package.json"
+assert_match "doc: one-line scripts object read" \
+    "$(doc_drift "$tmp/rules/oneline" "$tmp/rules/oneline/README.md")" "build:cli"
+
+mkdir -p "$tmp/rules/phrase"
+printf '# R\n\nThe minimum Node.js version is 14.\n' >"$tmp/rules/phrase/README.md"
+printf '{\n  "engines": { "node": ">=18" }\n}\n' >"$tmp/rules/phrase/package.json"
+assert_match "doc: minimum-version phrasing matched" \
+    "$(doc_drift "$tmp/rules/phrase" "$tmp/rules/phrase/README.md")" "requires Node.js 14"
+
+mkdir -p "$tmp/rules/must"
+printf '# S\n\nYou must use Node 12 here.\n' >"$tmp/rules/must/README.md"
+printf '{\n  "engines": { "node": ">=18" }\n}\n' >"$tmp/rules/must/package.json"
+assert_match "doc: must-use phrasing matched" \
+    "$(doc_drift "$tmp/rules/must" "$tmp/rules/must/README.md")" "requires Node.js 12"
+
+# --- 14. documentation: bash/PowerShell parity fixtures ---------------------------
+# Both ports run this same fixture set against one golden file, so a rule that
+# drifts in one language only fails here. Regenerate after an intended rule
+# change with: UPDATE_PARITY=1 bash tests/run-tests.sh
+parity_dir="$(cd "$(dirname "$0")/fixtures/doc-parity" && pwd)"
+parity_work="$tmp/parity"
+rm -rf "$parity_work"; mkdir -p "$parity_work"
+parity_actual=""
+for parity_src in "$parity_dir"/*/; do
+    [ -d "$parity_src" ] || continue
+    parity_src=${parity_src%/}
+    parity_name=${parity_src##*/}
+    [ -f "$parity_src/README.md" ] || continue
+    cp -R "$parity_src" "$parity_work/$parity_name"
+    parity_case="$parity_work/$parity_name"
+    parity_hits=$(doc_drift "$parity_case" "$parity_case/README.md")
+    [ -n "$parity_hits" ] || continue
+    while IFS= read -r parity_line; do
+        parity_actual+="$parity_name :: $parity_line"$'\n'
+    done <<< "$parity_hits"
+done
+parity_actual=$(printf '%s' "$parity_actual" | tr -d '\r' | sed '/^$/d' | LC_ALL=C sort)
+if [ "${UPDATE_PARITY:-0}" = "1" ]; then
+    printf '%s\n' "$parity_actual" >"$parity_dir/expected.txt"
+fi
+parity_expected=$(grep -v '^#' "$parity_dir/expected.txt" 2>/dev/null | tr -d '\r' | sed '/^$/d' | LC_ALL=C sort)
+parity_count=$(printf '%s
+' "$parity_expected" | sed '/^$/d' | wc -l | tr -d ' ')
+assert_true "parity: golden fixture file has findings" test "$parity_count" -ge 6
+assert_eq "parity: bash findings match the shared golden fixture file" "$parity_expected" "$parity_actual"
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"

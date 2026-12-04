@@ -165,9 +165,11 @@ convert_to_slug() {
 
 # --- documentation drift ------------------------------------------------------
 # Narrow on purpose: root README only, path-shaped tokens only, and no
-# generated files, placeholders, URLs or module specifiers. A doc-relative
-# path, or a bare filename that exists elsewhere in the repo, is not drift.
+# generated files, placeholders, URLs or module specifiers. A path that exists
+# relative to the README (or the repo root) is not drift.
 
+# One phrasing for "the docs require runtime X", shared with the PowerShell port.
+VERSION_CLAIM_RE='(requires?|needs?|minimum( of)?|at least|must (use|run|have))[[:space:]]+(a[[:space:]]+)?(node(\.js)?|python)[[:space:]]*(version[[:space:]]*(is|of)?[[:space:]]*)?(>=|v)?[[:space:]]*[0-9]{1,3}(\.[0-9]+){0,2}'
 NPM_BUILTINS=' install i add remove rm uninstall update upgrade global link unlink publish pack init create exec dlx ci audit config cache why outdated run test start stop restart version help '
 
 declare -A DOC_SEEN=()
@@ -193,9 +195,13 @@ doc_commands() {  # $1 readme; prints "line<TAB>token<TAB>context"
 
 doc_token() {  # $1 token, $2 line; prints the path token or nothing
     local t=$1 last
-    case $t in
-        *[.,\;:\)]) t=${t%?} ;;
-    esac
+    t=${t#"${t%%[![:space:]]*}"}
+    while :; do
+        case ${t: -1} in
+            '.'|','|';'|':'|')'|']'|'}') t=${t%?} ;;
+            *) break ;;
+        esac
+    done
     [ -n "$t" ] || return 0
     [ "${#t}" -le 120 ] || return 0
     case $t in
@@ -206,7 +212,6 @@ doc_token() {  # $1 token, $2 line; prints the path token or nothing
     esac
     case $t in *://*) return 0 ;; esac
     last=${t##*/}
-    case $last in *.*) ;; *) return 0 ;; esac
     case $last in
         *.json|*.yaml|*.yml|*.toml|*.ini|*.cfg|*.env|*.md|*.txt|*.py|*.js|*.ts|*.jsx|*.tsx|*.sh|*.ps1|*.sql|*.csv|*.pem|*.key|*.conf|*.lock|*.html|*.xml|*.vue) ;;
         *) return 0 ;;
@@ -291,9 +296,10 @@ pkg_scripts() {  # $1 root
     return 0
 }
 
-pkg_node() {  # $1 root
+pkg_node() {  # $1 root; the engines pin only, never a dependency named "node"
     [ -f "$1/package.json" ] || return 0
-    sed -n 's/.*"node"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n1
+    sed -n '/"engines"[[:space:]]*:/,/}/p' "$1/package.json" 2>/dev/null |
+        sed -n 's/.*"node"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
 }
 
 version_drift() {  # $1 label, $2 claim, $3 pin; 0 = mismatch
@@ -340,6 +346,7 @@ doc_drift() {  # $1 root, $2 readme; prints "kind|source|message"
     [ -f "$root/pnpm-lock.yaml" ]    && locked="$locked pnpm"
     [ -f "$root/bun.lockb" ]         && locked="$locked bun"
     locked=$(printf '%s\n' $locked | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+    locked=${locked% }
     nlocked=$(printf '%s\n' "$locked" | wc -w | tr -d ' ')
     if [ "$nlocked" -gt 1 ]; then
         printf 'multi-lockfile|lockfiles|more than one Node lockfile is present: %s\n' "$(printf '%s' "$locked" | sed 's/ /, /g')"
@@ -354,6 +361,7 @@ doc_drift() {  # $1 root, $2 readme; prints "kind|source|message"
         esac
     done < <(doc_commands "$doc")
     docmgr=$(printf '%s\n' $docmgr | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+    docmgr=${docmgr% }
     if [ "$nlocked" -eq 1 ] && [ "$(printf '%s\n' "$docmgr" | wc -w | tr -d ' ')" -eq 1 ] &&
        [ "$(printf '%s' "$docmgr" | tr -d ' ')" != "$(printf '%s' "$locked" | tr -d ' ')" ]; then
         printf 'manager-mismatch|%s|%s is the locked package manager, but the documentation installs with %s\n' \
@@ -371,22 +379,28 @@ doc_drift() {  # $1 root, $2 readme; prints "kind|source|message"
         [ -n "$pin" ] && { pinlabel="Node.js"; pinksource=".nvmrc"; }
     fi
     if [ -z "$pin" ] && [ -f "$root/pyproject.toml" ]; then
-        pin=$(grep -E '^[[:space:]]*requires-python' "$root/pyproject.toml" 2>/dev/null | head -n1 | tr -d ' ' | cut -d= -f2 | tr -d '"')
+        pin=$(grep -E '^[[:space:]]*requires-python' "$root/pyproject.toml" 2>/dev/null | head -n1 |
+            sed 's/^[^=]*=[[:space:]]*//' | tr -d '"' | tr -d "'" | tr -d '[:space:]')
         [ -n "$pin" ] && { pinlabel="Python"; pinksource="pyproject.toml requires-python"; }
     fi
     if [ -n "$pin" ]; then
         while IFS= read -r row; do
             ln=${row%%:*}; raw=${row#*:}
-            label=$(printf '%s' "$raw" | grep -oE 'Node(\.js)?|Python' | head -n1)
-            [ "$label" = "Node" ] && label="Node.js"
-            [ -n "$label" ] || continue
+            claim_text=$(printf '%s' "$raw" | grep -oiE "$VERSION_CLAIM_RE" | head -n1)
+            [ -n "$claim_text" ] || continue
+            label=$(printf '%s' "$claim_text" | grep -oiE 'node(\.js)?|python' | head -n1 | tr 'A-Z' 'a-z')
+            case $label in
+                node|node.js) label="Node.js" ;;
+                python)       label="Python" ;;
+                *)            continue ;;
+            esac
             [ "$label" = "$pinlabel" ] || continue
-            claim=$(printf '%s' "$raw" | sed -nE 's/.*(Node(\.js)?|Python)[^0-9]*([0-9]+(\.[0-9]+){0,2}).*/\3/p')
+            claim=$(printf '%s' "$claim_text" | grep -oE '[0-9]{1,3}(\.[0-9]+){0,2}' | head -n1)
             [ -n "$claim" ] || continue
             version_drift "$label" "$claim" "$pin" || continue
             printf 'version-mismatch|%s|documentation requires %s %s, but %s pins %s\n' \
                 "$base" "$label" "$claim" "$pinksource" "$pin"
-        done < <(grep -niE '(requires?|needs?|minimum|at least)[[:space:]]+(node(\.js)?|python)[[:space:]]*(version[[:space:]]*)?(>=|v)?[[:space:]]*[0-9]' "$doc" 2>/dev/null || true)
+        done < <(grep -niE "$VERSION_CLAIM_RE" "$doc" 2>/dev/null || true)
     fi
 }
 

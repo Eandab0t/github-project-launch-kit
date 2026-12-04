@@ -112,6 +112,12 @@ bash tests/run-tests.sh
 Hand-rolled asserts over temp-dir fixtures — no test framework, no
 dependencies, mirroring the zero-dependency style of `..\gh-guard`.
 
+Both suites also run `tests/fixtures/doc-parity/` against one shared golden
+file, `tests/fixtures/doc-parity/expected.txt`, so a rule that drifts in only
+one language fails there. After an intended rule change, regenerate it with
+`UPDATE_PARITY=1 bash tests/run-tests.sh`; the PowerShell suite honours the
+same `UPDATE_PARITY=1` environment variable.
+
 ## Requirements
 
 - `git`

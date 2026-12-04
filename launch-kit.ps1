@@ -179,19 +179,16 @@ function Get-RelPath([string]$Base, [string]$Full) {
     # A doc-relative path or a bare filename that exists elsewhere in the repo
     # is not drift.
 
-    $script:DocExtRegex    = '\.(json|ya?ml|toml|ini|cfg|env|md|txt|py|js|ts|jsx|tsx|sh|ps1|sql|csv|pem|key|conf|lock|html|xml|vue)$'
-    $script:DocSkipRegex   = '(^|/)(node_modules|dist|build|out|target|coverage|\.venv|venv|vendor|__pycache__|\.next)(/|$)'
+    $script:DocExtRegex    = '(?i)\.(json|ya?ml|toml|ini|cfg|env|md|txt|py|js|ts|jsx|tsx|sh|ps1|sql|csv|pem|key|conf|lock|html|xml|vue)$'
+    $script:DocSkipRegex   = '(?i)(^|/)(node_modules|dist|build|out|target|coverage|\.venv|venv|vendor|__pycache__|\.next)(/|$)'
     $script:DocCreateRegex = '(?i)(\bwget\b|\bcurl\b|\btouch\b|\bmkdir\b|\bcp\b|\bmv\b|\bcopy\b|\bmove\b|\bgenerates?\b|\bgenerated\b|\bproduces?\b|\bcreates?\b|\bdeletes?\b|\bremoves?\b|\bextensions?\b|\bwrote\b|\bwriting\b|\bdownloads?\b|\bscaffold\b|--out|-o\s|--output|output-path)'
-    $script:DocCueRegex    = '(?i)(\bfiles?\b|\bpaths?\b|\bdirector(y|ies)\b|\bfolders?\b|\bsee\b|\bmissing\b|\btree\b)'
     $script:NpmBuiltins    = @('install','i','add','remove','rm','uninstall','update','upgrade','global','link','unlink','publish','pack','init','create','exec','dlx','ci','audit','config','cache','why','outdated','run','test','start','stop','restart','version','help')
 
     function Get-DocCandidates([string]$Text) {
         $out = New-Object System.Collections.ArrayList
-        $inFence = $false
         $lines = @($Text -split "`r?`n")
         for ($i = 0; $i -lt $lines.Count; $i++) {
             $line = $lines[$i]
-            if ($line -match '^\s*```') { $inFence = -not $inFence; continue }
             foreach ($m in [regex]::Matches($line, '`([^`\r\n]{1,160})`')) {
                 [void]$out.Add([pscustomobject]@{ Token = $m.Groups[1].Value; Line = ($i + 1); Text = $line })
             }
@@ -209,9 +206,7 @@ function Get-RelPath([string]$Base, [string]$Full) {
         for ($i = 0; $i -lt $lines.Count; $i++) {
             $line = $lines[$i]
             [void]$out.Add([pscustomobject]@{ Line = ($i + 1); Text = $line.Trim() })
-            foreach ($m in [regex]::Matches($line, '`([^`
-
-]{1,160})`')) {
+            foreach ($m in [regex]::Matches($line, '`([^`\r\n]{1,160})`')) {
                 [void]$out.Add([pscustomobject]@{ Line = ($i + 1); Text = $m.Groups[1].Value.Trim() })
             }
         }
@@ -223,7 +218,7 @@ function Get-RelPath([string]$Base, [string]$Full) {
         $t = $t.TrimEnd('.', ',', ';', ':', ')', ']', '}')
         if (-not $t -or $t.Length -gt 120) { return "" }
         if ($t -match '[\s<>*$|^(){}@=#]') { return "" }
-        if ($t -match '^(/|\\|~|-|https?:|git@|[A-Za-z]:[\\/])') { return "" }
+        if ($t -match '^(/|\\|~|-|https?:|git@|[A-Za-z]:)') { return "" }
         if ($t -match '://') { return "" }
         $last = $t.Substring($t.LastIndexOf('/') + 1)
         if ($last -notmatch $script:DocExtRegex) { return "" }
@@ -239,11 +234,19 @@ function Get-RelPath([string]$Base, [string]$Full) {
         $docDir = Split-Path -Parent $DocPath
         $docRel = Get-RelPath $Root $DocPath
         $findings = New-Object System.Collections.ArrayList
-        $seen = @{}
+        $seen = New-Object System.Collections.Hashtable
         $tracked = $null
-        if ((Test-CommandAvailable 'git') -and (Test-GitRepo $Root)) {
+        $inWorkTree = $false
+        $probe = $Root
+        while ($probe) {
+            if (Test-Path -LiteralPath (Join-Path $probe '.git')) { $inWorkTree = $true; break }
+            $parent = Split-Path -Parent $probe
+            if (-not $parent -or $parent -eq $probe) { break }
+            $probe = $parent
+        }
+        if ($inWorkTree) {
             $tracked = @{}
-            foreach ($p in (& git -C $Root ls-files 2>$null)) {
+            foreach ($p in ((& git -C $Root ls-files -z 2>$null) -split "`0")) {
                 if ($p) { $tracked[$p.Replace('\', '/')] = $true }
             }
         }
@@ -317,7 +320,7 @@ function Get-RelPath([string]$Base, [string]$Full) {
                 $issues += [pscustomobject]@{
                     Kind    = 'missing-script'
                     Source  = ("{0}:{1}" -f $docRel, $c.Line)
-                    Message = ("documented command '{0} {1}' has no matching package.json script" -f $m.Groups[1].Value, $name)
+                    Message = ("documented command {0} {1} has no matching package.json script" -f $m.Groups[1].Value, $name)
                 }
             }
         }
@@ -330,11 +333,10 @@ function Get-RelPath([string]$Base, [string]$Full) {
         }
         $locked = @($locked | Select-Object -Unique)
         if ($locked.Count -gt 1) {
-            $names = @($lockManagers.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_) })
             $issues += [pscustomobject]@{
                 Kind    = 'multi-lockfile'
                 Source  = 'lockfiles'
-                Message = ("more than one Node lockfile is present: " + ($names -join ', '))
+                Message = ("more than one Node lockfile is present: " + ($locked -join ', '))
             }
         }
         $docManagers = @()
@@ -372,23 +374,23 @@ function Get-RelPath([string]$Base, [string]$Full) {
             }
         }
         if ($pin) {
-            foreach ($m in [regex]::Matches($text, '(?i)(?:requires?|needs?|minimum(?: of)?|at least|must (?:use|run))\s+(Node(?:\.js)?|Python)\s*(?:version\s*)?(?:>=|v)?\s*(\d{1,2}(?:\.\d+){0,2})')) {
-                $label = $m.Groups[1].Value
-                if ($label -match '^Node' -and $pinLabel -ne 'Node.js') { continue }
-                if ($label -match '^Python' -and $pinLabel -ne 'Python') { continue }
-                if (-not (Test-VersionDrift $pinLabel $m.Groups[2].Value $pin)) { continue }
+            $claimRe = '(?i)(?:requires?|needs?|minimum(?: of)?|at least|must (?:use|run|have))\s+(?:a\s+)?(Node(?:\.js)?|Python)\s*(?:version\s*(?:is|of)?\s*)?\s*(?:>=|v)?\s*(\d{1,3}(?:\.\d+){0,2})'
+            foreach ($m in [regex]::Matches($text, $claimRe)) {
+                $label = if ($m.Groups[1].Value -match '(?i)^Node') { 'Node.js' } else { 'Python' }
+                if ($label -ne $pinLabel) { continue }
+                if (-not (Test-VersionDrift $label $m.Groups[2].Value $pin)) { continue }
                 $issues += [pscustomobject]@{
                     Kind    = 'version-mismatch'
                     Source  = $docRel
-                    Message = ("documentation requires {0} {1}, but {2} pins {3}" -f $pinLabel, $m.Groups[2].Value, $pinSource, $pin)
+                    Message = ("documentation requires {0} {1}, but {2} pins {3}" -f $label, $m.Groups[2].Value, $pinSource, $pin)
                 }
             }
         }
 
         $unique = @()
-        $seen = @{}
+        $seen = New-Object System.Collections.Hashtable
         foreach ($i in $issues) {
-            $key = $i.Kind + '|' + $i.Message
+            $key = $i.Kind + '|' + $i.Source + '|' + $i.Message
             if ($seen.ContainsKey($key)) { continue }
             $seen[$key] = $true
             $unique += $i

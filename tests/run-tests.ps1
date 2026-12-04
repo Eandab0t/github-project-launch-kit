@@ -203,6 +203,96 @@ try {
     Set-Content (Join-Path $np "scripts/setup.sh") "x"
     Assert "doc: untracked check off outside git" (@(Get-DocDrift $np (Get-ProjectFiles $np) | Where-Object { $_.Kind -eq 'untracked-resource' }).Count -eq 0)
 
+    # --- 13. documentation: narrowed-rule coverage ------------------------------
+    $rules = Join-Path $tmp "rules"
+    New-Item -ItemType Directory $rules -Force | Out-Null
+    Set-Content (Join-Path $rules "README.md") @(
+        "# Rules",
+        "",
+        "A bare mention of ``settings.local.json`` is fine.",
+        "A map or bundle ``assets/app.js.map`` and ``assets/lib.min.js`` is not source.",
+        "Link text like ``config/example.json`` in [a link](https://example.com) is not a promise.",
+        "Delete ``old/legacy.json`` when you are done.",
+        "The config extension is ``.orbit.yml``."
+    )
+    $ruleDoc = @(Get-DocDrift $rules (Get-ProjectFiles $rules))
+    Assert "doc: bare filename not flagged"     (@($ruleDoc | Where-Object { $_.Message -match 'settings\.local\.json' }).Count -eq 0)
+    Assert "doc: source map ignored"            (@($ruleDoc | Where-Object { $_.Message -match 'app\.js\.map' }).Count -eq 0)
+    Assert "doc: minified bundle ignored"       (@($ruleDoc | Where-Object { $_.Message -match 'lib\.min\.js' }).Count -eq 0)
+    Assert "doc: markdown link text ignored"    (@($ruleDoc | Where-Object { $_.Message -match 'config/example\.json' }).Count -eq 0)
+    Assert "doc: delete verb not flagged"       (@($ruleDoc | Where-Object { $_.Message -match 'legacy\.json' }).Count -eq 0)
+    Assert "doc: extension mention not flagged" (@($ruleDoc | Where-Object { $_.Message -match 'orbit\.yml' }).Count -eq 0)
+
+    $trimDoc = Join-Path $rules "trim"
+    New-Item -ItemType Directory (Join-Path $trimDoc "scripts") -Force | Out-Null
+    Set-Content (Join-Path $trimDoc "README.md") @("# T", "", "Run ``./scripts/setup.sh.`` first.")
+    Assert "doc: leading ./ and trailing dot trimmed" (@(Get-DocDrift $trimDoc (Get-ProjectFiles $trimDoc) | Where-Object { $_.Message -match 'scripts/setup\.sh' }).Count -eq 1)
+
+    $multi = Join-Path $rules "multi"
+    New-Item -ItemType Directory $multi -Force | Out-Null
+    Set-Content (Join-Path $multi "README.md") @("# M", "", "``npm install``")
+    Set-Content (Join-Path $multi "yarn.lock") ""
+    Set-Content (Join-Path $multi "pnpm-lock.yaml") ""
+    Assert "doc: more than one Node lockfile flagged" (@(Get-DocDrift $multi (Get-ProjectFiles $multi) | Where-Object { $_.Message -match 'more than one Node lockfile' }).Count -eq 1)
+
+    $nvmrc = Join-Path $rules "nvmrc"
+    New-Item -ItemType Directory $nvmrc -Force | Out-Null
+    Set-Content (Join-Path $nvmrc "README.md") @("# N", "", "Requires Node.js 18.")
+    Set-Content (Join-Path $nvmrc ".nvmrc") "16"
+    Assert "doc: nvmrc pin vs documented runtime" (@(Get-DocDrift $nvmrc (Get-ProjectFiles $nvmrc) | Where-Object { $_.Message -match '\.nvmrc pins' }).Count -eq 1)
+
+    $py = Join-Path $rules "py"
+    New-Item -ItemType Directory $py -Force | Out-Null
+    Set-Content (Join-Path $py "README.md") @("# P", "", "This project requires Python 3.8.")
+    Set-Content (Join-Path $py "pyproject.toml") @("[project]", 'requires-python = ">=3.11"')
+    Assert "doc: pyproject pin vs documented runtime" (@(Get-DocDrift $py (Get-ProjectFiles $py) | Where-Object { $_.Message -match 'requires-python pins' }).Count -eq 1)
+
+    $oneline = Join-Path $rules "oneline"
+    New-Item -ItemType Directory $oneline -Force | Out-Null
+    Set-Content (Join-Path $oneline "README.md") @("# O", "", "``npm run build:cli``")
+    Set-Content (Join-Path $oneline "package.json") @('{', '  "scripts": { "build": "tsc" }', '}')
+    Assert "doc: one-line scripts object read" (@(Get-DocDrift $oneline (Get-ProjectFiles $oneline) | Where-Object { $_.Message -match 'build:cli' }).Count -eq 1)
+
+    $phrase = Join-Path $rules "phrase"
+    New-Item -ItemType Directory $phrase -Force | Out-Null
+    Set-Content (Join-Path $phrase "README.md") @("# R", "", "The minimum Node.js version is 14.")
+    Set-Content (Join-Path $phrase "package.json") @('{', '  "engines": { "node": ">=18" }', '}')
+    Assert "doc: minimum-version phrasing matched" (@(Get-DocDrift $phrase (Get-ProjectFiles $phrase) | Where-Object { $_.Message -match 'requires Node\.js 14' }).Count -eq 1)
+
+    $must = Join-Path $rules "must"
+    New-Item -ItemType Directory $must -Force | Out-Null
+    Set-Content (Join-Path $must "README.md") @("# S", "", "You must use Node 12 here.")
+    Set-Content (Join-Path $must "package.json") @('{', '  "engines": { "node": ">=18" }', '}')
+    Assert "doc: must-use phrasing matched" (@(Get-DocDrift $must (Get-ProjectFiles $must) | Where-Object { $_.Message -match 'requires Node\.js 12' }).Count -eq 1)
+    # --- 14. documentation: bash/PowerShell parity fixtures ---------------------
+    # Both ports run this same fixture set against one golden file, so a rule
+    # that drifts in one language only fails here. Regenerate after an intended
+    # rule change with: $env:UPDATE_PARITY=1; .\tests\run-tests.ps1
+    $parityDir = Join-Path $PSScriptRoot "fixtures\doc-parity"
+    $parityWork = Join-Path $tmp "parity"
+    if (Test-Path -LiteralPath $parityWork) { Remove-Item $parityWork -Recurse -Force }
+    New-Item -ItemType Directory $parityWork | Out-Null
+    $parityLines = New-Object System.Collections.ArrayList
+    foreach ($paritySrc in (Get-ChildItem -LiteralPath $parityDir -Directory | Sort-Object Name)) {
+        $parityReadme = Join-Path $paritySrc.FullName "README.md"
+        if (-not (Test-Path -LiteralPath $parityReadme)) { continue }
+        Copy-Item -LiteralPath $paritySrc.FullName -Destination $parityWork -Recurse -Force
+        $parityCase = Join-Path $parityWork $paritySrc.Name
+        foreach ($i in @(Get-DocDrift $parityCase (Get-ProjectFiles $parityCase))) {
+            [void]$parityLines.Add(("{0} :: {1}|{2}|{3}" -f $paritySrc.Name, $i.Kind, $i.Source, $i.Message))
+        }
+    }
+    $parityActual = @($parityLines | Sort-Object)
+    $parityPath = Join-Path $parityDir "expected.txt"
+    if ($env:UPDATE_PARITY -eq '1') {
+        [IO.File]::WriteAllText($parityPath, (($parityActual -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $parityExpected = @(Get-Content -LiteralPath $parityPath |
+                        ForEach-Object { $_.TrimEnd() } |
+                        Where-Object { $_ -and -not $_.StartsWith('#') } |
+                        Sort-Object)
+    Assert "parity: golden fixture file has findings" (@($parityExpected).Count -ge 6)
+    Assert "parity: PowerShell findings match the shared golden fixture file" (($parityExpected -join "`n") -eq ($parityActual -join "`n"))
 }
 finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
