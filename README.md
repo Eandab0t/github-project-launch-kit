@@ -222,8 +222,9 @@ implementations and this README. Verify an archive by extracting it and running
 - PowerShell 5.1+ on Windows, or bash 4.1+ on Linux, macOS or Git Bash
 
 Bash and PowerShell are tested locally on Windows (Git Bash and Windows
-PowerShell 5.1). The CI matrix adds Ubuntu and macOS Bash runs; those hosted
-results are unverified until the workflow runs remotely.
+PowerShell 5.1). The CI matrix adds Ubuntu and Windows Bash runs; macOS needs
+Bash 4.1+ and is not in the matrix. Hosted CI results are unverified until the
+workflow runs remotely.
 
 ## Related
 
