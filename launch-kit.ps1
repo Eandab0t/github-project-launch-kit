@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   launch-kit - prepare a folder for its GitHub launch. No AI, no magic.
@@ -7,10 +7,12 @@
   Read-only checks by default (dry run):
     1. Is this folder a Git repository?
     2. README / LICENSE / .gitignore / project metadata present?
-    3. Likely secrets and personal absolute paths in tracked files?
-    4. GitHub protections (branch rules, Dependabot, secret push protection):
+   3. Does the README reference files that do not exist, or documented
+      scripts / package managers / runtimes that contradict the manifest?
+   4. Likely secrets and personal absolute paths in tracked files?
+   5. GitHub protections (branch rules, Dependabot, secret push protection):
        enabled via the gh CLI with -Apply, or explained for manual setup.
-    5. Prints a launch checklist; -Apply also writes LAUNCH-CHECKLIST.md.
+   6. Prints a launch checklist; -Apply also writes LAUNCH-CHECKLIST.md.
 
   Dry-run by default. With -Apply the tool only enables the same three guards
   as gh-guard (identical ruleset name, so both tools skip each other's rules)
@@ -171,6 +173,228 @@ function Get-RelPath([string]$Base, [string]$Full) {
     } catch { }
     return $Full
 }
+
+    # Documentation drift is deliberately narrow: root README only, path-shaped
+    # tokens only, and no generated files, placeholders, URLs or module names.
+    # A doc-relative path or a bare filename that exists elsewhere in the repo
+    # is not drift.
+
+    $script:DocExtRegex    = '\.(json|ya?ml|toml|ini|cfg|env|md|txt|py|js|ts|jsx|tsx|sh|ps1|sql|csv|pem|key|conf|lock|html|xml|vue)$'
+    $script:DocSkipRegex   = '(^|/)(node_modules|dist|build|out|target|coverage|\.venv|venv|vendor|__pycache__|\.next)(/|$)'
+    $script:DocCreateRegex = '(?i)(\bwget\b|\bcurl\b|\btouch\b|\bmkdir\b|\bcp\b|\bmv\b|\bcopy\b|\bmove\b|\bgenerates?\b|\bgenerated\b|\bproduces?\b|\bcreates?\b|\bdeletes?\b|\bremoves?\b|\bextensions?\b|\bwrote\b|\bwriting\b|\bdownloads?\b|\bscaffold\b|--out|-o\s|--output|output-path)'
+    $script:DocCueRegex    = '(?i)(\bfiles?\b|\bpaths?\b|\bdirector(y|ies)\b|\bfolders?\b|\bsee\b|\bmissing\b|\btree\b)'
+    $script:NpmBuiltins    = @('install','i','add','remove','rm','uninstall','update','upgrade','global','link','unlink','publish','pack','init','create','exec','dlx','ci','audit','config','cache','why','outdated','run','test','start','stop','restart','version','help')
+
+    function Get-DocCandidates([string]$Text) {
+        $out = New-Object System.Collections.ArrayList
+        $inFence = $false
+        $lines = @($Text -split "`r?`n")
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^\s*```') { $inFence = -not $inFence; continue }
+            foreach ($m in [regex]::Matches($line, '`([^`\r\n]{1,160})`')) {
+                [void]$out.Add([pscustomobject]@{ Token = $m.Groups[1].Value; Line = ($i + 1); Text = $line })
+            }
+            $trim = $line.Trim()
+            if ($trim -and $trim -notmatch '\s') {
+                [void]$out.Add([pscustomobject]@{ Token = $trim; Line = ($i + 1); Text = $line })
+            }
+        }
+        return $out
+    }
+
+    function Get-DocCommands([string]$Text) {
+        $out = New-Object System.Collections.ArrayList
+        $lines = @($Text -split "`r?`n")
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            [void]$out.Add([pscustomobject]@{ Line = ($i + 1); Text = $line.Trim() })
+            foreach ($m in [regex]::Matches($line, '`([^`
+
+]{1,160})`')) {
+                [void]$out.Add([pscustomobject]@{ Line = ($i + 1); Text = $m.Groups[1].Value.Trim() })
+            }
+        }
+        return $out
+    }
+
+    function Get-DocPathToken([string]$Token, [string]$Line) {
+        $t = $Token.Trim()
+        $t = $t.TrimEnd('.', ',', ';', ':', ')', ']', '}')
+        if (-not $t -or $t.Length -gt 120) { return "" }
+        if ($t -match '[\s<>*$|^(){}@=#]') { return "" }
+        if ($t -match '^(/|\\|~|-|https?:|git@|[A-Za-z]:[\\/])') { return "" }
+        if ($t -match '://') { return "" }
+        $last = $t.Substring($t.LastIndexOf('/') + 1)
+        if ($last -notmatch $script:DocExtRegex) { return "" }
+        if ($last -match '\.min\.js$|\.map$') { return "" }
+        if (("/" + $t + "/") -match $script:DocSkipRegex) { return "" }
+        if ($Line -match $script:DocCreateRegex) { return "" }
+        if ($Line.IndexOf('](') -ge 0 -and $Line.IndexOf($t) -lt $Line.IndexOf('](')) { return "" }
+        if ($t -notmatch '/') { return "" }
+        return $t
+    }
+
+    function Find-DocMissing([string]$Root, [string]$DocPath, [string]$Text) {
+        $docDir = Split-Path -Parent $DocPath
+        $docRel = Get-RelPath $Root $DocPath
+        $findings = New-Object System.Collections.ArrayList
+        $seen = @{}
+        $tracked = $null
+        if ((Test-CommandAvailable 'git') -and (Test-GitRepo $Root)) {
+            $tracked = @{}
+            foreach ($p in (& git -C $Root ls-files 2>$null)) {
+                if ($p) { $tracked[$p.Replace('\', '/')] = $true }
+            }
+        }
+        foreach ($c in (Get-DocCandidates $Text)) {
+            $t = Get-DocPathToken $c.Token $c.Text
+            if (-not $t -or $seen.ContainsKey($t)) { continue }
+            $seen[$t] = $true
+            $exists = (Test-Path -LiteralPath (Join-Path $docDir $t)) -or
+                      (Test-Path -LiteralPath (Join-Path $Root $t))
+            if ($exists) {
+                if ($null -ne $tracked) {
+                    $full = Join-Path $docDir $t
+                    if (-not (Test-Path -LiteralPath $full)) { $full = Join-Path $Root $t }
+                    $rel = (Get-RelPath $Root $full).Replace('\', '/')
+                    while ($rel.StartsWith('./')) { $rel = $rel.Substring(2) }
+                    if (-not $tracked.ContainsKey($rel)) {
+                        [void]$findings.Add([pscustomobject]@{
+                            Kind    = 'untracked-resource'
+                            Source  = ("{0}:{1}" -f $docRel, $c.Line)
+                            Message = ("documentation references a file that exists but is not tracked by git: {0}" -f $t)
+                        })
+                    }
+                }
+                continue
+            }
+            [void]$findings.Add([pscustomobject]@{
+                Kind    = 'missing-resource'
+                Source  = ("{0}:{1}" -f $docRel, $c.Line)
+                Message = ("documentation references a file that does not exist: {0}" -f $t)
+            })
+        }
+        return $findings
+    }
+
+    function Test-VersionDrift([string]$Label, [string]$Claim, [string]$Pin) {
+        $c = [regex]::Match($Claim, '\d+(?:\.\d+)*').Value
+        $p = [regex]::Match($Pin, '\d+(?:\.\d+)*').Value
+        if (-not $c -or -not $p) { return $false }
+        if ($Label -eq 'Node.js') { return (($c -split '\.')[0] -ne ($p -split '\.')[0]) }
+        return ((($c -split '\.')[0..1] -join '.') -ne (($p -split '\.')[0..1] -join '.'))
+    }
+
+    function Get-DocDrift([string]$Root, [hashtable]$Files) {
+        $issues = @()
+        if (-not $Files.Readme) { return $issues }
+        $docPath = Join-Path $Root $Files.Readme
+        $text = ""
+        try { $text = Get-Content -LiteralPath $docPath -Raw -ErrorAction Stop } catch { return $issues }
+        if (-not $text) { return $issues }
+        $docRel = Get-RelPath $Root $docPath
+
+        foreach ($f in (Find-DocMissing $Root $docPath $text)) { $issues += $f }
+
+        $pkg = $null
+        $pkgPath = Join-Path $Root 'package.json'
+        if (Test-Path -LiteralPath $pkgPath) {
+            try { $pkg = Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json } catch { $pkg = $null }
+        }
+        $scripts = @()
+        if ($pkg -and $pkg.scripts) { $scripts = @($pkg.scripts.PSObject.Properties.Name) }
+
+        # 1. A documented npm/yarn script the manifest does not define.
+        $commands = @(Get-DocCommands $text)
+        if ($scripts.Count -gt 0) {
+            foreach ($c in $commands) {
+                $m = [regex]::Match($c.Text, '^(npm run|yarn|pnpm|bun run)\s+([A-Za-z0-9:._-]+)\s*$')
+                if (-not $m.Success) { continue }
+                $name = $m.Groups[2].Value
+                if ($script:NpmBuiltins -contains $name) { continue }
+                if ($scripts -contains $name) { continue }
+                $issues += [pscustomobject]@{
+                    Kind    = 'missing-script'
+                    Source  = ("{0}:{1}" -f $docRel, $c.Line)
+                    Message = ("documented command '{0} {1}' has no matching package.json script" -f $m.Groups[1].Value, $name)
+                }
+            }
+        }
+
+        # 2. One Node lockfile but the docs install with another manager.
+        $lockManagers = [ordered]@{ 'package-lock.json' = 'npm'; 'yarn.lock' = 'yarn'; 'pnpm-lock.yaml' = 'pnpm'; 'bun.lockb' = 'bun' }
+        $locked = @()
+        foreach ($k in $lockManagers.Keys) {
+            if (Test-Path -LiteralPath (Join-Path $Root $k)) { $locked += $lockManagers[$k] }
+        }
+        $locked = @($locked | Select-Object -Unique)
+        if ($locked.Count -gt 1) {
+            $names = @($lockManagers.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_) })
+            $issues += [pscustomobject]@{
+                Kind    = 'multi-lockfile'
+                Source  = 'lockfiles'
+                Message = ("more than one Node lockfile is present: " + ($names -join ', '))
+            }
+        }
+        $docManagers = @()
+        foreach ($c in $commands) {
+            switch -Regex ($c.Text) {
+                '^npm\s+(install|i|ci)(\s|$)' { $docManagers += 'npm' }
+                '^yarn(\s+install)?$'          { $docManagers += 'yarn' }
+                '^pnpm\s+install$'             { $docManagers += 'pnpm' }
+                '^bun\s+install$'              { $docManagers += 'bun' }
+            }
+        }
+        $docManagers = @($docManagers | Select-Object -Unique)
+        if ($locked.Count -eq 1 -and $docManagers.Count -eq 1 -and $docManagers[0] -ne $locked[0]) {
+            $issues += [pscustomobject]@{
+                Kind    = 'manager-mismatch'
+                Source  = $docRel
+                Message = ("{0} is the locked package manager, but the documentation installs with {1}" -f $locked[0], $docManagers[0])
+            }
+        }
+
+        # 3. A documented runtime requirement that contradicts a manifest pin.
+        $pin = ""; $pinLabel = ""; $pinSource = ""
+        if ($pkg -and $pkg.engines -and $pkg.engines.node) {
+            $pin = [string]$pkg.engines.node; $pinLabel = 'Node.js'; $pinSource = 'package.json engines'
+        }
+        elseif (Test-Path -LiteralPath (Join-Path $Root '.nvmrc')) {
+            $pin = (Get-Content -LiteralPath (Join-Path $Root '.nvmrc') -Raw).Trim()
+            if ($pin) { $pinLabel = 'Node.js'; $pinSource = '.nvmrc' }
+        }
+        if (-not $pin) {
+            $pyproject = Join-Path $Root 'pyproject.toml'
+            if (Test-Path -LiteralPath $pyproject) {
+                $m = [regex]::Match((Get-Content -LiteralPath $pyproject -Raw), '(?m)^\s*requires-python\s*=\s*["'']([^"'']+)')
+                if ($m.Success) { $pin = $m.Groups[1].Value; $pinLabel = 'Python'; $pinSource = 'pyproject.toml requires-python' }
+            }
+        }
+        if ($pin) {
+            foreach ($m in [regex]::Matches($text, '(?i)(?:requires?|needs?|minimum(?: of)?|at least|must (?:use|run))\s+(Node(?:\.js)?|Python)\s*(?:version\s*)?(?:>=|v)?\s*(\d{1,2}(?:\.\d+){0,2})')) {
+                $label = $m.Groups[1].Value
+                if ($label -match '^Node' -and $pinLabel -ne 'Node.js') { continue }
+                if ($label -match '^Python' -and $pinLabel -ne 'Python') { continue }
+                if (-not (Test-VersionDrift $pinLabel $m.Groups[2].Value $pin)) { continue }
+                $issues += [pscustomobject]@{
+                    Kind    = 'version-mismatch'
+                    Source  = $docRel
+                    Message = ("documentation requires {0} {1}, but {2} pins {3}" -f $pinLabel, $m.Groups[2].Value, $pinSource, $pin)
+                }
+            }
+        }
+
+        $unique = @()
+        $seen = @{}
+        foreach ($i in $issues) {
+            $key = $i.Kind + '|' + $i.Message
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $unique += $i
+        }
+        return $unique
+    }
 
 function Find-Matches([string]$Dir, [string]$Kind) {
     $patterns = $(if ($Kind -eq "secrets") { $script:SecretPatterns } else { $script:PersonalPathPatterns })
@@ -345,7 +569,17 @@ function Main {
         if ($files.Gitignore) { Ok ".gitignore present" }              else { Warn ".gitignore not found" }
         if ($files.Metadata)  { Ok "project metadata: $($files.Metadata)" } else { Warn "no project metadata (package.json, pyproject.toml, go.mod, ...)" }
 
-        # 3. Secrets & personal paths
+        # 3. Documentation drift (missing documented files / manifest conflicts)
+        Section "Documentation"
+        $docIssues = @()
+        if ($files.Readme) {
+            $docIssues = @(Get-DocDrift $root $files)
+            if ($docIssues.Count -eq 0) { Ok "documentation matches the project" }
+            else { foreach ($d in $docIssues) { Warn ("{0} [{1}]" -f $d.Message, $d.Source) } }
+        }
+        else { Warn "no README to check for documented setup drift" }
+
+        # 4. Secrets & personal paths
         Section "Secrets & personal paths"
         $secrets = @(Find-Secrets $root)
         $paths   = @(Find-PersonalPaths $root)
@@ -356,7 +590,7 @@ function Main {
         if ($paths.Count -gt 0) { foreach ($p in $paths) { Warn "personal path: $p" } }
         else { Ok "no personal paths found" }
 
-        # 4. GitHub protections
+        # 5. GitHub protections
         Section "GitHub protections"
         $slug = ""
         if ($isRepo) {
@@ -366,9 +600,10 @@ function Main {
         $guards = Invoke-GuardChecks $slug $Apply
         Show-Guards $guards $Apply
 
-        # 5. Launch checklist
+        # 6. Launch checklist
         Section "Launch checklist"
-        $pending = @(Get-PendingGuardItems $guards)
+        $docItems = @($docIssues | ForEach-Object { "Fix documentation drift: " + $_.Message })
+        $pending = @($docItems) + @(Get-PendingGuardItems $guards)
         $items = @(New-Checklist $isRepo $files $secrets $paths $envNote $pending)
         Show-Checklist $items
         if ($Apply) { Write-ChecklistFile $root $items }

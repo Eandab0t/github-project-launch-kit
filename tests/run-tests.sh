@@ -108,6 +108,94 @@ if command -v git >/dev/null 2>&1; then
     assert_eq "dry-run wrote no checklist file" "" "$(ls "$tmp/repo/LAUNCH-CHECKLIST.md" 2>/dev/null)"
 fi
 
+# --- 9. documentation: missing documented resources -----------------------------
+mkdir -p "$tmp/doc/scripts" "$tmp/doc/docs"
+cat >"$tmp/doc/README.md" <<'MD'
+# Demo
+
+Run `scripts/setup.sh` first.
+
+The API answers `application/json`; config lives in `.env.example`.
+
+Build output goes to `dist/app.js`.
+
+Download the model:
+
+    wget https://example.com/yolo.cfg
+
+Read `docs/guide.md` later.
+MD
+printf 'PORT=1\n' >"$tmp/doc/.env.example"
+doc=$(doc_drift "$tmp/doc" "$tmp/doc/README.md")
+assert_match    "doc: missing documented file found"      "$doc" "scripts/setup.sh"
+assert_match    "doc: missing doc-relative file found"   "$doc" "docs/guide.md"
+assert_no_match "doc: existing dotfile not flagged"      "$doc" ".env.example"
+assert_no_match "doc: build output not flagged"          "$doc" "dist/app.js"
+assert_no_match "doc: MIME type not flagged"             "$doc" "application/json"
+assert_no_match "doc: downloaded file not flagged"       "$doc" "yolo.cfg"
+
+printf 'echo hi\n' >"$tmp/doc/scripts/setup.sh"
+printf '# Guide\n' >"$tmp/doc/docs/guide.md"
+assert_eq "doc: clean once the documented files exist" "" "$(doc_drift "$tmp/doc" "$tmp/doc/README.md")"
+
+# --- 10. documentation: manifest drift ------------------------------------------
+mkdir -p "$tmp/drift"
+cat >"$tmp/drift/README.md" <<'MD'
+# Drift
+
+Install with `npm install`.
+
+```bash
+npm run build:cli
+npm run build
+yarn global add left-pad
+```
+
+This requires Node.js 14 to run.
+MD
+cat >"$tmp/drift/package.json" <<'JSON'
+{
+  "name": "drift",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "tsc",
+    "test": "node t.js"
+  }
+}
+JSON
+printf '' >"$tmp/drift/yarn.lock"
+drift=$(doc_drift "$tmp/drift" "$tmp/drift/README.md")
+assert_match    "doc: documented script missing from package.json" "$drift" "npm run build:cli"
+assert_no_match "doc: defined script not flagged"                  "$drift" "npm run build$"
+assert_no_match "doc: yarn global add not treated as a script"     "$drift" "documented command.*global"
+assert_match    "doc: lockfile vs documented manager"              "$drift" "yarn is the locked package manager"
+assert_match    "doc: documented runtime contradicts engines"      "$drift" "requires Node.js 14"
+
+# --- 11. documentation: consistent project is clean ------------------------------
+mkdir -p "$tmp/clean-doc"
+printf '# Clean\n\nRun `npm run build` with Node.js 18.\n' >"$tmp/clean-doc/README.md"
+printf '{\n  "engines": { "node": ">=18" },\n  "scripts": { "build": "tsc" }\n}\n' >"$tmp/clean-doc/package.json"
+printf '' >"$tmp/clean-doc/package-lock.json"
+assert_eq "doc: consistent project has no drift" "" "$(doc_drift "$tmp/clean-doc" "$tmp/clean-doc/README.md")"
+
 printf '\n'
+# --- 12. documentation: referenced file exists but is not tracked ----------------
+if command -v git >/dev/null 2>&1; then
+    gt="$tmp/doc-untracked"
+    mkdir -p "$gt/scripts"
+    printf '# D\n\nRun `scripts/setup.sh` first.\n' >"$gt/README.md"
+    printf 'echo hi\n' >"$gt/scripts/setup.sh"
+    git -C "$gt" init -q >/dev/null 2>&1
+    git -C "$gt" add README.md >/dev/null 2>&1
+    assert_match    "doc: existing but untracked file flagged" "$(doc_drift "$gt" "$gt/README.md")" "not tracked by git: scripts/setup.sh"
+    git -C "$gt" add scripts/setup.sh >/dev/null 2>&1
+    assert_no_match "doc: tracked file not flagged"            "$(doc_drift "$gt" "$gt/README.md")" "not tracked"
+fi
+np="$tmp/doc-nogit"
+mkdir -p "$np/scripts"
+printf '# D\n\nRun `scripts/setup.sh` first.\n' >"$np/README.md"
+printf 'x\n' >"$np/scripts/setup.sh"
+assert_no_match "doc: untracked check off outside git" "$(doc_drift "$np" "$np/README.md")" "not tracked"
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"

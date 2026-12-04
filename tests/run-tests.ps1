@@ -111,6 +111,98 @@ try {
         Assert "dry-run on repo fixture exits 0" ($LASTEXITCODE -eq 0)
         Assert "dry-run wrote no checklist file" (-not (Test-Path (Join-Path $repo "LAUNCH-CHECKLIST.md")))
     }
+    # --- 9. documentation: missing documented resources -------------------------
+    $doc = Join-Path $tmp "doc"
+    New-Item -ItemType Directory (Join-Path $doc "scripts") -Force | Out-Null
+    New-Item -ItemType Directory (Join-Path $doc "docs") -Force | Out-Null
+    Set-Content (Join-Path $doc "README.md") @(
+        "# Demo",
+        "",
+        "Run ``scripts/setup.sh`` first.",
+        "",
+        "The API answers ``application/json``; config lives in ``.env.example``.",
+        "",
+        "Build output goes to ``dist/app.js``.",
+        "",
+        "Download with ``wget https://example.com/yolo.cfg``.",
+        "",
+        "Read ``docs/guide.md`` later."
+    )
+    Set-Content (Join-Path $doc ".env.example") "PORT=1"
+    $di = @(Get-DocDrift $doc (Get-ProjectFiles $doc))
+    Assert "doc: missing documented file found"    (@($di | Where-Object { $_.Message -match 'scripts/setup\.sh' }).Count -eq 1)
+    Assert "doc: missing doc-relative file found" (@($di | Where-Object { $_.Message -match 'docs/guide\.md' }).Count -eq 1)
+    Assert "doc: existing dotfile not flagged"    (@($di | Where-Object { $_.Message -match 'env\.example' }).Count -eq 0)
+    Assert "doc: build output not flagged"        (@($di | Where-Object { $_.Message -match 'app\.js' }).Count -eq 0)
+    Assert "doc: MIME type not flagged"           (@($di | Where-Object { $_.Message -match 'application/' }).Count -eq 0)
+    Assert "doc: downloaded file not flagged"     (@($di | Where-Object { $_.Message -match 'yolo' }).Count -eq 0)
+
+    Set-Content (Join-Path $doc "scripts/setup.sh") "echo hi"
+    Set-Content (Join-Path $doc "docs/guide.md") "# Guide"
+    Assert "doc: clean once the documented files exist" (@(Get-DocDrift $doc (Get-ProjectFiles $doc)).Count -eq 0)
+
+    # --- 10. documentation: manifest drift --------------------------------------
+    $drift = Join-Path $tmp "drift"
+    New-Item -ItemType Directory $drift | Out-Null
+    Set-Content (Join-Path $drift "README.md") @(
+        "# Drift",
+        "",
+        "Install with ``npm install``.",
+        "",
+        '```bash',
+        "npm run build:cli",
+        "npm run build",
+        "yarn global add left-pad",
+        '```',
+        "",
+        "This requires Node.js 14 to run."
+    )
+    Set-Content (Join-Path $drift "package.json") @(
+        '{',
+        '  "name": "drift",',
+        '  "engines": { "node": ">=18" },',
+        '  "scripts": {',
+        '    "build": "tsc",',
+        '    "test": "node t.js"',
+        '  }',
+        '}'
+    )
+    Set-Content (Join-Path $drift "yarn.lock") ""
+    $dd = @(Get-DocDrift $drift (Get-ProjectFiles $drift))
+    Assert "doc: documented script missing from package.json" (@($dd | Where-Object { $_.Kind -eq 'missing-script' -and $_.Message -match 'build:cli' }).Count -eq 1)
+    Assert "doc: only the missing script is flagged"         (@($dd | Where-Object { $_.Kind -eq 'missing-script' }).Count -eq 1)
+    Assert "doc: yarn global add not treated as a script"    (@($dd | Where-Object { $_.Message -match 'global' }).Count -eq 0)
+    Assert "doc: lockfile vs documented manager"             (@($dd | Where-Object { $_.Kind -eq 'manager-mismatch' }).Count -eq 1)
+    Assert "doc: documented runtime contradicts engines"     (@($dd | Where-Object { $_.Kind -eq 'version-mismatch' -and $_.Message -match 'Node.js 14' }).Count -eq 1)
+
+    # --- 11. documentation: consistent project is clean --------------------------
+    $cleanDoc = Join-Path $tmp "clean-doc"
+    New-Item -ItemType Directory $cleanDoc | Out-Null
+    Set-Content (Join-Path $cleanDoc "README.md") @("# Clean", "", "Run ``npm run build`` with Node.js 18.")
+    Set-Content (Join-Path $cleanDoc "package.json") @('{', '  "engines": { "node": ">=18" },', '  "scripts": { "build": "tsc" }', '}')
+    Set-Content (Join-Path $cleanDoc "package-lock.json") ""
+    Assert "doc: consistent project has no drift" (@(Get-DocDrift $cleanDoc (Get-ProjectFiles $cleanDoc)).Count -eq 0)
+
+
+    # --- 12. documentation: referenced file exists but is not tracked ------------
+    if (Test-CommandAvailable "git") {
+        $gt = Join-Path $tmp "doc-untracked"
+        New-Item -ItemType Directory (Join-Path $gt "scripts") -Force | Out-Null
+        Set-Content (Join-Path $gt "README.md") @("# D", "", "Run ``scripts/setup.sh`` first.")
+        Set-Content (Join-Path $gt "scripts/setup.sh") "echo hi"
+        & git -C $gt init -q *> $null
+        & git -C $gt add README.md *> $null
+        $gu = @(Get-DocDrift $gt (Get-ProjectFiles $gt))
+        Assert "doc: existing but untracked file flagged" (@($gu | Where-Object { $_.Kind -eq 'untracked-resource' }).Count -eq 1)
+        & git -C $gt add scripts/setup.sh *> $null
+        Assert "doc: tracked file not flagged" (@(Get-DocDrift $gt (Get-ProjectFiles $gt) | Where-Object { $_.Kind -eq 'untracked-resource' }).Count -eq 0)
+    }
+    $np = Join-Path $tmp "doc-nogit"
+    New-Item -ItemType Directory (Join-Path $np "scripts") -Force | Out-Null
+    Set-Content (Join-Path $np "README.md") @("# D", "", "Run ``scripts/setup.sh`` first.")
+    Set-Content (Join-Path $np "scripts/setup.sh") "x"
+    Assert "doc: untracked check off outside git" (@(Get-DocDrift $np (Get-ProjectFiles $np) | Where-Object { $_.Kind -eq 'untracked-resource' }).Count -eq 0)
+
 }
 finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

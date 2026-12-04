@@ -4,10 +4,12 @@
 # Checks:
 #   1. Is this folder a Git repository?
 #   2. README / LICENSE / .gitignore / project metadata present?
-#   3. Likely secrets and personal absolute paths in tracked files?
-#   4. GitHub protections (branch rules, Dependabot, secret push protection):
+#   3. Does the README reference files that do not exist, or documented
+#      scripts / package managers / runtimes that contradict the manifest?
+#   4. Likely secrets and personal absolute paths in tracked files?
+#   5. GitHub protections (branch rules, Dependabot, secret push protection):
 #      enabled via the gh CLI with --apply, or explained for manual setup.
-#   5. Prints a launch checklist; --apply also writes LAUNCH-CHECKLIST.md.
+#   6. Prints a launch checklist; --apply also writes LAUNCH-CHECKLIST.md.
 #
 # Usage:
 #   launch-kit.sh                  dry-run checks on the current folder
@@ -161,6 +163,233 @@ convert_to_slug() {
     printf '%s\n' "$s" | sed -E 's/\.git$//; s|/$||'
 }
 
+# --- documentation drift ------------------------------------------------------
+# Narrow on purpose: root README only, path-shaped tokens only, and no
+# generated files, placeholders, URLs or module specifiers. A doc-relative
+# path, or a bare filename that exists elsewhere in the repo, is not drift.
+
+NPM_BUILTINS=' install i add remove rm uninstall update upgrade global link unlink publish pack init create exec dlx ci audit config cache why outdated run test start stop restart version help '
+
+declare -A DOC_SEEN=()
+
+doc_commands() {  # $1 readme; prints "line<TAB>token<TAB>context"
+    [ -f "$1" ] || return 0
+    awk '
+        {
+            ctx=$0
+            gsub(/\t/, " ", ctx)
+            line=$0
+            gsub(/^[ \t]+/, "", line)
+            gsub(/[ \t]+$/, "", line)
+            print NR "\t" line "\t" ctx
+            rest=line
+            while (match(rest, /`[^`]*`/)) {
+                print NR "\t" substr(rest, RSTART + 1, RLENGTH - 2) "\t" ctx
+                rest=substr(rest, RSTART + RLENGTH)
+            }
+        }
+    ' "$1"
+}
+
+doc_token() {  # $1 token, $2 line; prints the path token or nothing
+    local t=$1 last
+    case $t in
+        *[.,\;:\)]) t=${t%?} ;;
+    esac
+    [ -n "$t" ] || return 0
+    [ "${#t}" -le 120 ] || return 0
+    case $t in
+        *" "*|*"<"*|*">"*|*'$'*|*"{"*|*"}"*|*"*"*|*"|"*|*"("*|*")"*|*"^"*|*"@"*|*"="*|*"#"*) return 0 ;;
+    esac
+    case $t in
+        /*|\\*|~*|-*|http*|git@*|[A-Za-z]:*) return 0 ;;
+    esac
+    case $t in *://*) return 0 ;; esac
+    last=${t##*/}
+    case $last in *.*) ;; *) return 0 ;; esac
+    case $last in
+        *.json|*.yaml|*.yml|*.toml|*.ini|*.cfg|*.env|*.md|*.txt|*.py|*.js|*.ts|*.jsx|*.tsx|*.sh|*.ps1|*.sql|*.csv|*.pem|*.key|*.conf|*.lock|*.html|*.xml|*.vue) ;;
+        *) return 0 ;;
+    esac
+    case $last in *.min.js|*.map) return 0 ;; esac
+    case "/$t/" in
+        */node_modules/*|*/dist/*|*/build/*|*/out/*|*/target/*|*/coverage/*|*/.venv/*|*/venv/*|*/vendor/*|*/__pycache__/*|*/.next/*) return 0 ;;
+    esac
+    case $2 in
+        *wget*|*curl*|*touch*|*mkdir*|*"cp "*|*"mv "*|*copy*|*move*|*generate*|*produces*|*creates*|*delete*|*remove*|*extension*|*wrote*|*writing*|*download*|*scaffold*|*--out*|*--output*|*output-path*|*"-o "*) return 0 ;;
+    esac
+    if [[ $2 == *"]("* ]]; then
+        case ${2%%']('*} in *"$t"*) return 0 ;; esac
+    fi
+    case $t in */*) ;; *) return 0 ;; esac
+    printf '%s\n' "$t"
+}
+
+
+declare -A DOC_TRACKED=()
+DOC_TRACKED_ROOT=""
+DOC_TRACKED_STATE=0  # 0 unset, 1 loaded, 2 unavailable (no git or not a repo)
+
+doc_tracked() {  # $1 root; true when the git file list is available
+    if [ "$DOC_TRACKED_ROOT" = "$1" ] && [ "$DOC_TRACKED_STATE" -ne 0 ]; then
+        [ "$DOC_TRACKED_STATE" -eq 1 ]
+        return
+    fi
+    DOC_TRACKED_ROOT=$1
+    DOC_TRACKED=()
+    DOC_TRACKED_STATE=2
+    if command -v git >/dev/null 2>&1 && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        while IFS= read -r -d '' f; do DOC_TRACKED["$f"]=1; done < <(git -C "$1" ls-files -z 2>/dev/null)
+        DOC_TRACKED_STATE=1
+    fi
+    [ "$DOC_TRACKED_STATE" -eq 1 ]
+}
+
+
+doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
+    local root=$1 doc=$2 docdir base ln tok ctx t rel had_nc=0
+    [ -f "$doc" ] || return 0
+    docdir=$(dirname "$doc")
+    base=${doc#"$root"/}
+    DOC_SEEN=()
+    shopt -q nocasematch && had_nc=1
+    shopt -s nocasematch
+    while IFS=$'\t' read -r ln tok ctx; do
+        t=$(doc_token "$tok" "$ctx")
+        [ -n "$t" ] || continue
+        [ -n "${DOC_SEEN[$t]:-}" ] && continue
+        DOC_SEEN[$t]=1
+        if [ -e "$root/$t" ]; then
+            rel=$t
+        elif [ -e "$docdir/$t" ]; then
+            rel=${docdir#"$root"}
+            rel=${rel#/}
+            if [ -n "$rel" ]; then rel="$rel/$t"; else rel=$t; fi
+        else
+            printf 'missing-resource|%s:%s|documentation references a file that does not exist: %s\n' "$base" "$ln" "$t"
+            continue
+        fi
+        while [ "${rel#./}" != "$rel" ]; do rel=${rel#./}; done
+        if doc_tracked "$root" && [ -z "${DOC_TRACKED[$rel]:-}" ]; then
+            printf 'untracked-resource|%s:%s|documentation references a file that exists but is not tracked by git: %s\n' "$base" "$ln" "$t"
+        fi
+    done < <(doc_commands "$doc")
+    [ "$had_nc" -eq 1 ] || shopt -u nocasematch
+}
+
+pkg_scripts() {  # $1 root
+    local out
+    [ -f "$1/package.json" ] || return 0
+    out=$(awk '/"scripts"[[:space:]]*:/{f=1;next} f&&/^[[:space:]]*}/{exit} f' "$1/package.json" 2>/dev/null |
+        sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*:.*/\1/p')
+    if [ -z "$out" ]; then
+        # One-line "scripts": { ... } object.
+        out=$(sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p' "$1/package.json" 2>/dev/null |
+            grep -o '"[^"]*"[[:space:]]*:' | sed 's/[[:space:]]*:$//; s/^"//; s/"$//')
+    fi
+    [ -n "$out" ] && printf '%s\n' "$out"
+    return 0
+}
+
+pkg_node() {  # $1 root
+    [ -f "$1/package.json" ] || return 0
+    sed -n 's/.*"node"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n1
+}
+
+version_drift() {  # $1 label, $2 claim, $3 pin; 0 = mismatch
+    local label=$1 c p
+    c=$(printf '%s' "$2" | grep -oE '^[0-9]+(\.[0-9]+)?' | head -n1)
+    p=$(printf '%s' "$3" | grep -oE '[0-9]+(\.[0-9]+)*' | head -n1)
+    [ -n "$c" ] && [ -n "$p" ] || return 1
+    if [ "$label" = "Node.js" ]; then
+        [ "${c%%.*}" != "${p%%.*}" ] && return 0
+    else
+        [ "$(printf '%s' "$c" | cut -d. -f1-2)" != "$(printf '%s' "$p" | cut -d. -f1-2)" ] && return 0
+    fi
+    return 1
+}
+
+doc_drift() {  # $1 root, $2 readme; prints "kind|source|message"
+    local root=$1 doc=$2 base ln tok ctx raw row name verb
+    local locked docmgr nlocked pin pinlabel pinksource label claim scripts
+    base=${doc#"$root"/}
+
+    doc_missing "$root" "$doc"
+
+    # 1. A documented npm/yarn script the manifest does not define.
+    scripts=$(pkg_scripts "$root")
+    if [ -n "$scripts" ]; then
+        while IFS=$'\t' read -r ln tok ctx; do
+            case $tok in
+                "npm run "*|"yarn "*|"pnpm "*|"bun run "*) ;;
+                *) continue ;;
+            esac
+            name=$(printf '%s' "$tok" | sed -nE 's/^(npm run|yarn|pnpm|bun run)[[:space:]]+([A-Za-z0-9:._-]+)[[:space:]]*$/\2/p')
+            verb=$(printf '%s' "$tok" | sed -nE 's/^(npm run|yarn|pnpm|bun run)[[:space:]]+.*$/\1/p')
+            [ -n "$name" ] || continue
+            case $NPM_BUILTINS in *" $name "*) continue ;; esac
+            printf '%s\n' "$scripts" | grep -qxF "$name" && continue
+            printf 'missing-script|%s:%s|documented command %s %s has no matching package.json script\n' "$base" "$ln" "$verb" "$name"
+        done < <(doc_commands "$doc")
+    fi
+
+    # 2. One Node lockfile but the docs install with another manager.
+    locked=""
+    [ -f "$root/package-lock.json" ] && locked="$locked npm"
+    [ -f "$root/yarn.lock" ]         && locked="$locked yarn"
+    [ -f "$root/pnpm-lock.yaml" ]    && locked="$locked pnpm"
+    [ -f "$root/bun.lockb" ]         && locked="$locked bun"
+    locked=$(printf '%s\n' $locked | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+    nlocked=$(printf '%s\n' "$locked" | wc -w | tr -d ' ')
+    if [ "$nlocked" -gt 1 ]; then
+        printf 'multi-lockfile|lockfiles|more than one Node lockfile is present: %s\n' "$(printf '%s' "$locked" | sed 's/ /, /g')"
+    fi
+    docmgr=""
+    while IFS=$'\t' read -r ln tok ctx; do
+        case $tok in
+            "npm install"|"npm install "*|"npm i"|"npm ci") docmgr="$docmgr npm" ;;
+            "yarn"|"yarn install")                        docmgr="$docmgr yarn" ;;
+            "pnpm install")                               docmgr="$docmgr pnpm" ;;
+            "bun install")                                docmgr="$docmgr bun" ;;
+        esac
+    done < <(doc_commands "$doc")
+    docmgr=$(printf '%s\n' $docmgr | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+    if [ "$nlocked" -eq 1 ] && [ "$(printf '%s\n' "$docmgr" | wc -w | tr -d ' ')" -eq 1 ] &&
+       [ "$(printf '%s' "$docmgr" | tr -d ' ')" != "$(printf '%s' "$locked" | tr -d ' ')" ]; then
+        printf 'manager-mismatch|%s|%s is the locked package manager, but the documentation installs with %s\n' \
+            "$base" "$(printf '%s' "$locked" | tr -d ' ')" "$(printf '%s' "$docmgr" | tr -d ' ')"
+    fi
+
+    # 3. A documented runtime requirement that contradicts a manifest pin.
+    pin=""; pinlabel=""; pinksource=""
+    if [ -f "$root/package.json" ]; then
+        pin=$(pkg_node "$root")
+        [ -n "$pin" ] && { pinlabel="Node.js"; pinksource="package.json engines"; }
+    fi
+    if [ -z "$pin" ] && [ -f "$root/.nvmrc" ]; then
+        pin=$(tr -d '[:space:]' <"$root/.nvmrc" 2>/dev/null)
+        [ -n "$pin" ] && { pinlabel="Node.js"; pinksource=".nvmrc"; }
+    fi
+    if [ -z "$pin" ] && [ -f "$root/pyproject.toml" ]; then
+        pin=$(grep -E '^[[:space:]]*requires-python' "$root/pyproject.toml" 2>/dev/null | head -n1 | tr -d ' ' | cut -d= -f2 | tr -d '"')
+        [ -n "$pin" ] && { pinlabel="Python"; pinksource="pyproject.toml requires-python"; }
+    fi
+    if [ -n "$pin" ]; then
+        while IFS= read -r row; do
+            ln=${row%%:*}; raw=${row#*:}
+            label=$(printf '%s' "$raw" | grep -oE 'Node(\.js)?|Python' | head -n1)
+            [ "$label" = "Node" ] && label="Node.js"
+            [ -n "$label" ] || continue
+            [ "$label" = "$pinlabel" ] || continue
+            claim=$(printf '%s' "$raw" | sed -nE 's/.*(Node(\.js)?|Python)[^0-9]*([0-9]+(\.[0-9]+){0,2}).*/\3/p')
+            [ -n "$claim" ] || continue
+            version_drift "$label" "$claim" "$pin" || continue
+            printf 'version-mismatch|%s|documentation requires %s %s, but %s pins %s\n' \
+                "$base" "$label" "$claim" "$pinksource" "$pin"
+        done < <(grep -niE '(requires?|needs?|minimum|at least)[[:space:]]+(node(\.js)?|python)[[:space:]]*(version[[:space:]]*)?(>=|v)?[[:space:]]*[0-9]' "$doc" 2>/dev/null || true)
+    fi
+}
+
 # --- GitHub protections (mirrors gh-guard) ------------------------------------
 
 GUARD_BRANCH=explain; GUARD_DEP=explain; GUARD_SECRET=explain
@@ -277,7 +506,25 @@ main() {
     if [ -n "$F_GITIGNORE" ]; then ok ".gitignore present";         else warn ".gitignore not found"; fi
     if [ -n "$F_METADATA" ];  then ok "project metadata: $F_METADATA"; else warn "no project metadata (package.json, pyproject.toml, go.mod, ...)"; fi
 
-    # 3. Secrets & personal paths
+    # 3. Documentation drift (missing documented files / manifest conflicts)
+    section "Documentation"
+    local -a doc_issues=()
+    if [ -n "$F_README" ]; then
+        while IFS= read -r h; do [ -n "$h" ] && doc_issues+=("$h"); done < <(doc_drift "$root" "$root/$F_README")
+        if [ "${#doc_issues[@]}" -eq 0 ]; then
+            ok "documentation matches the project"
+        else
+            local kind src msg
+            for h in "${doc_issues[@]}"; do
+                kind=${h%%|*}; src=${h#*|}; msg=${src#*|}; src=${src%%|*}
+                warn "$msg [$src]"
+            done
+        fi
+    else
+        warn "no README to check for documented setup drift"
+    fi
+
+    # 4. Secrets & personal paths
     section "Secrets & personal paths"
     local -a secret_hits=() path_hits=()
     local h
@@ -297,7 +544,7 @@ main() {
         ok "no personal paths found"
     fi
 
-    # 4. GitHub protections
+    # 5. GitHub protections
     section "GitHub protections"
     local slug=""
     if [ "$is_repo" -eq 1 ]; then
@@ -315,8 +562,14 @@ main() {
     [ "$GUARD_BRANCH" = "explain" ]      && pending+=("Enable branch protection + Dependabot + secret push protection in repo Settings (install the gh CLI to automate)")
     { [ "$GUARD_DEP" = "pending" ] || [ "$GUARD_DEP" = "unavailable" ]; } && pending+=("Turn on Dependabot alerts (Settings > Advanced Security)")
     { [ "$GUARD_SECRET" = "pending" ] || [ "$GUARD_SECRET" = "manual" ]; } && pending+=("Turn on secret scanning push protection (Settings > Advanced Security)")
+    local -a doc_items=()
+    for h in "${doc_issues[@]}"; do
+        src=${h#*|}
+        doc_items+=("Fix documentation drift: ${src#*|}")
+    done
     build_checklist "$is_repo" "$F_README" "$F_LICENSE" "$F_GITIGNORE" "$F_METADATA" \
-        "${#secret_hits[@]}" "${#path_hits[@]}" "$env_note" ${pending[@]+"${pending[@]}"}
+        "${#secret_hits[@]}" "${#path_hits[@]}" "$env_note" \
+        ${doc_items[@]+"${doc_items[@]}"} ${pending[@]+"${pending[@]}"}
     local item
     for item in "${CHECKLIST[@]}"; do printf '  - [ ] %s\n' "$item"; done
     if [ "$APPLY" -eq 1 ]; then

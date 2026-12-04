@@ -29,6 +29,7 @@ the default.
 |---|---|
 | Repository | Is the folder a Git repository? |
 | Project files | README, LICENSE (or COPYING), .gitignore, project metadata (package.json, pyproject.toml, go.mod, Cargo.toml, *.csproj, ...) |
+| Documentation | README references to files that do not exist or that exist only in the working tree (not tracked by git), and documented npm scripts, package managers or runtimes that contradict the manifest |
 | Secrets & personal paths | Private key blocks, AWS keys, GitHub/Slack/OpenAI/Google tokens, credential-style assignments, exposed `.env`, personal absolute paths (`C:\Users\...`, `E:\...`, `/home/...`, `/Users/...`) |
 | GitHub protections | Branch rules, Dependabot alerts, secret push protection — via the `gh` CLI |
 | Launch checklist | Printed every run; written to `LAUNCH-CHECKLIST.md` with `-Apply` |
@@ -36,6 +37,19 @@ the default.
 In a git repo only **tracked** files are scanned (that is what would get
 published); in a plain folder everything except `.git`, `node_modules`,
 build/venv directories and obvious binaries is scanned.
+
+The documentation check is deliberately narrow, because a naive one is mostly
+noise. It reads the root README only, and only reports a documented path
+(one containing `/`) that does not exist at the README's directory or the repo
+root; bare filenames are left alone, since prose that names a file is far more
+often illustration than a promise. Generated and build output (`dist/`,
+`coverage/`, `.min.js`), download/create/delete commands, placeholders, URLs,
+MIME types and npm module names are ignored. In a git repo a referenced
+file that exists but is not tracked is reported too, because it disappears
+when the project is transferred; outside a repo that part is skipped. The manifest side reports a documented
+`npm run <script>` that `package.json` does not define, a single Node lockfile
+that the docs contradict, more than one Node lockfile, and a documented
+`requires Node.js/Python X` that disagrees with the pinned version.
 
 ## Dry-run by default
 
