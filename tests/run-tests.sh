@@ -289,5 +289,77 @@ parity_count=$(printf '%s
 assert_true "parity: golden fixture file has findings" test "$parity_count" -ge 6
 assert_eq "parity: bash findings match the shared golden fixture file" "$parity_expected" "$parity_actual"
 
+# --- 15. strict mode and JSON ----------------------------------------------------
+strict_clean="$tmp/strict-clean"
+mkdir -p "$strict_clean"
+printf '# Clean\n\nNo setup drift here.\n' >"$strict_clean/README.md"
+printf 'MIT\n' >"$strict_clean/LICENSE"
+printf 'node_modules\n' >"$strict_clean/.gitignore"
+printf '{}\n' >"$strict_clean/package.json"
+git -C "$strict_clean" init -q >/dev/null 2>&1
+git -C "$strict_clean" add README.md LICENSE .gitignore package.json >/dev/null 2>&1
+bash "$PWD/launch-kit.sh" --strict --path "$strict_clean" >/dev/null 2>&1
+assert_eq "strict: clean local checks exit 0" "0" "$?"
+
+strict_bad="$tmp/strict-bad"
+mkdir -p "$strict_bad"
+printf '# Bad\n' >"$strict_bad/README.md"
+git -C "$strict_bad" init -q >/dev/null 2>&1
+git -C "$strict_bad" add README.md >/dev/null 2>&1
+bash "$PWD/launch-kit.sh" --strict --path "$strict_bad" >/dev/null 2>&1
+assert_eq "strict: actionable local findings exit 2" "2" "$?"
+bash "$PWD/launch-kit.sh" --strict --path "$tmp/plain" >/dev/null 2>&1
+assert_eq "strict: non-repo keeps exit 1" "1" "$?"
+
+json_out=$(bash "$PWD/launch-kit.sh" --json --path "$strict_bad")
+assert_match "json: tool and version" "$json_out" '"tool": "github-project-launch-kit"'
+assert_match "json: project finding" "$json_out" '"category": "project-files"'
+assert_match "json: exit code field" "$json_out" '"exitCode": 0'
+json_nonrepo=$(bash "$PWD/launch-kit.sh" --json --path "$tmp/plain")
+assert_match "json: repository error" "$json_nonrepo" '"category": "repository"'
+assert_match "json: security exit code" "$json_nonrepo" '"exitCode": 1'
+json_secret=$(bash "$PWD/launch-kit.sh" --json --path "$tmp/sec")
+assert_match "json: secret finding is redacted name/path" "$json_secret" '"category": "secrets"'
+assert_no_match "json: secret value never printed" "$json_secret" "$aws_key"
+json_strict=$(bash "$PWD/launch-kit.sh" --json --strict --path "$strict_bad")
+assert_match "json: strict flag reported" "$json_strict" '"strict": true'
+assert_match "json: strict exit code reported" "$json_strict" '"exitCode": 2'
+
+# --- 16. case mismatches, executable bits, untracked sensitive files -------------
+case_repo="$tmp/case"
+mkdir -p "$case_repo/docs" "$case_repo/scripts"
+printf '# C\n\nSee `Docs/Guide.md`.\n\n    ./scripts/run.sh\n\nRun `scripts/run.sh` first.\n' >"$case_repo/README.md"
+printf 'g\n' >"$case_repo/docs/guide.md"
+printf 'echo hi\n' >"$case_repo/scripts/run.sh"
+git -C "$case_repo" init -q >/dev/null 2>&1
+git -C "$case_repo" add README.md docs/guide.md scripts/run.sh >/dev/null 2>&1
+case_out=$(doc_drift "$case_repo" "$case_repo/README.md")
+assert_match "doc: capitalization mismatch reported" "$case_out" "case-mismatch"
+assert_no_match "doc: case mismatch is not also missing" "$case_out" "missing-resource"
+assert_match "doc: directly invoked non-executable script reported" "$case_out" "executable-bit"
+assert_no_match "doc: prose mention does not trigger executable-bit" "$case_out" "Run.*executable-bit"
+git -C "$case_repo" update-index --chmod=+x scripts/run.sh >/dev/null 2>&1
+assert_no_match "doc: executable script accepted" "$(doc_drift "$case_repo" "$case_repo/README.md")" "executable-bit"
+git -C "$case_repo" update-index --chmod=-x scripts/run.sh >/dev/null 2>&1
+printf '# C\n\nSee `docs/guide.md`.\n\n    bash scripts/run.sh\n' >"$case_repo/README.md"
+git -C "$case_repo" add README.md >/dev/null 2>&1
+interp_out=$(doc_drift "$case_repo" "$case_repo/README.md")
+assert_no_match "doc: exact case accepted" "$interp_out" "case-mismatch"
+assert_no_match "doc: interpreter invocation accepted" "$interp_out" "executable-bit"
+
+sensitive_repo="$tmp/sensitive"
+mkdir -p "$sensitive_repo"
+printf '# S\n' >"$sensitive_repo/README.md"
+printf 'X=1\n' >"$sensitive_repo/.env.local"
+printf 'X=1\n' >"$sensitive_repo/.env.example"
+git -C "$sensitive_repo" init -q >/dev/null 2>&1
+git -C "$sensitive_repo" add README.md .env.example >/dev/null 2>&1
+sens_out=$(find_local_sensitive "$sensitive_repo")
+assert_match "secrets: untracked .env.local warned" "$sens_out" ".env.local"
+assert_no_match "secrets: example env not warned" "$sens_out" ".env.example"
+printf '.env*\n' >"$sensitive_repo/.gitignore"
+git -C "$sensitive_repo" add .gitignore >/dev/null 2>&1
+assert_eq "secrets: ignored local file not warned" "" "$(find_local_sensitive "$sensitive_repo")"
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"

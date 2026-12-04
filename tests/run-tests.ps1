@@ -293,6 +293,97 @@ try {
                         Sort-Object)
     Assert "parity: golden fixture file has findings" (@($parityExpected).Count -ge 6)
     Assert "parity: PowerShell findings match the shared golden fixture file" (($parityExpected -join "`n") -eq ($parityActual -join "`n"))
+
+    # --- 15. strict mode and JSON ------------------------------------------------
+    $strictClean = Join-Path $tmp "strict-clean"
+    New-Item -ItemType Directory $strictClean | Out-Null
+    Set-Content (Join-Path $strictClean "README.md") @("# Clean", "", "No setup drift here.")
+    Set-Content (Join-Path $strictClean "LICENSE") "MIT"
+    Set-Content (Join-Path $strictClean ".gitignore") "node_modules"
+    Set-Content (Join-Path $strictClean "package.json") "{}"
+    & git -C $strictClean init -q *> $null
+    & git -C $strictClean add README.md LICENSE .gitignore package.json *> $null
+    & (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Strict -Path $strictClean *> $null
+    Assert "strict: clean local checks exit 0" ($LASTEXITCODE -eq 0)
+
+    $strictBad = Join-Path $tmp "strict-bad"
+    New-Item -ItemType Directory $strictBad | Out-Null
+    Set-Content (Join-Path $strictBad "README.md") "# Bad"
+    & git -C $strictBad init -q *> $null
+    & git -C $strictBad add README.md *> $null
+    & (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Strict -Path $strictBad *> $null
+    Assert "strict: actionable local findings exit 2" ($LASTEXITCODE -eq 2)
+    & (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Strict -Path $plain *> $null
+    Assert "strict: non-repo keeps exit 1" ($LASTEXITCODE -eq 1)
+
+    $jsonOut = (& (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Json -Path $strictBad | Out-String)
+    Assert "json: tool and version" ($jsonOut -match '"tool":\s+"github-project-launch-kit"' -and $jsonOut -match '"version":\s+"1\.0\.0"')
+    Assert "json: project finding" ($jsonOut -match '"category":\s+"project-files"')
+    $jsonNonRepo = (& (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Json -Path $plain | Out-String)
+    Assert "json: repository error" ($jsonNonRepo -match '"category":\s+"repository"')
+    Assert "json: security exit code" ($jsonNonRepo -match '"exitCode":\s+1')
+    $jsonSecret = (& (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Json -Path $sec | Out-String)
+    Assert "json: secret finding is redacted name/path" ($jsonSecret -match '"category":\s+"secrets"')
+    Assert "json: secret value never printed" ($jsonSecret -notmatch [regex]::Escape($awsKey))
+    $jsonStrict = (& (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Json -Strict -Path $strictBad | Out-String)
+    Assert "json: strict flag reported" ($jsonStrict -match '"strict":\s+true')
+    Assert "json: strict exit code reported" ($jsonStrict -match '"exitCode":\s+2')
+
+    # --- 16. case mismatches, executable bits, untracked sensitive files --------
+    $caseRepo = Join-Path $tmp "case"
+    New-Item -ItemType Directory (Join-Path $caseRepo "docs") -Force | Out-Null
+    New-Item -ItemType Directory (Join-Path $caseRepo "scripts") -Force | Out-Null
+    Set-Content (Join-Path $caseRepo "README.md") @("# C", "", "See ``Docs/Guide.md``.", "", "    ./scripts/run.sh", "", "Run ``scripts/run.sh`` first.")
+    Set-Content (Join-Path $caseRepo "docs/guide.md") "g"
+    Set-Content (Join-Path $caseRepo "scripts/run.sh") "echo hi"
+    & git -C $caseRepo init -q *> $null
+    & git -C $caseRepo add README.md docs/guide.md scripts/run.sh *> $null
+    $caseOut = @(Get-DocDrift $caseRepo (Get-ProjectFiles $caseRepo))
+    Assert "doc: capitalization mismatch reported" (@($caseOut | Where-Object { $_.Kind -eq 'case-mismatch' }).Count -eq 1)
+    Assert "doc: case mismatch is not also missing" (@($caseOut | Where-Object { $_.Kind -eq 'missing-resource' }).Count -eq 0)
+    Assert "doc: directly invoked non-executable script reported" (@($caseOut | Where-Object { $_.Kind -eq 'executable-bit' }).Count -eq 1)
+    & git -C $caseRepo update-index --chmod=+x scripts/run.sh *> $null
+    Assert "doc: executable script accepted" (@(Get-DocDrift $caseRepo (Get-ProjectFiles $caseRepo) | Where-Object { $_.Kind -eq 'executable-bit' }).Count -eq 0)
+    & git -C $caseRepo update-index --chmod=-x scripts/run.sh *> $null
+    Set-Content (Join-Path $caseRepo "README.md") @("# C", "", "See ``docs/guide.md``.", "", "    bash scripts/run.sh")
+    & git -C $caseRepo add README.md *> $null
+    $interpOut = @(Get-DocDrift $caseRepo (Get-ProjectFiles $caseRepo))
+    Assert "doc: exact case accepted" (@($interpOut | Where-Object { $_.Kind -eq 'case-mismatch' }).Count -eq 0)
+    Assert "doc: interpreter invocation accepted" (@($interpOut | Where-Object { $_.Kind -eq 'executable-bit' }).Count -eq 0)
+
+    $sensitiveRepo = Join-Path $tmp "sensitive"
+    New-Item -ItemType Directory $sensitiveRepo | Out-Null
+    Set-Content (Join-Path $sensitiveRepo "README.md") "# S"
+    Set-Content (Join-Path $sensitiveRepo ".env.local") "X=1"
+    Set-Content (Join-Path $sensitiveRepo ".env.example") "X=1"
+    & git -C $sensitiveRepo init -q *> $null
+    & git -C $sensitiveRepo add README.md .env.example *> $null
+    $sensOut = @(Find-LocalSensitive $sensitiveRepo)
+    Assert "secrets: untracked .env.local warned" (@($sensOut | Where-Object { $_ -eq '.env.local' }).Count -eq 1)
+    Assert "secrets: example env not warned" (@($sensOut | Where-Object { $_ -eq '.env.example' }).Count -eq 0)
+    Set-Content (Join-Path $sensitiveRepo ".gitignore") ".env*"
+    & git -C $sensitiveRepo add .gitignore *> $null
+    Assert "secrets: ignored local file not warned" (@(Find-LocalSensitive $sensitiveRepo).Count -eq 0)
+
+    # --- 17. JSON parity with the Bash port -------------------------------------
+    if (Test-CommandAvailable "bash") {
+        $feature = Join-Path $tmp "feature-parity"
+        New-Item -ItemType Directory (Join-Path $feature "docs") -Force | Out-Null
+        New-Item -ItemType Directory (Join-Path $feature "scripts") -Force | Out-Null
+        Set-Content (Join-Path $feature "README.md") @("# F", "", "See ``Docs/Guide.md``.", "", "    ./scripts/run.sh")
+        Set-Content (Join-Path $feature "docs/guide.md") "g"
+        Set-Content (Join-Path $feature "scripts/run.sh") "echo hi"
+        Set-Content (Join-Path $feature ".env.local") "X=1"
+        & git -C $feature init -q *> $null
+        & git -C $feature add README.md docs/guide.md scripts/run.sh *> $null
+        $bashJson = (& bash (Join-Path $PSScriptRoot "..\launch-kit.sh") --json --path $feature | Out-String) | ConvertFrom-Json
+        $psJson = (& (Join-Path $PSScriptRoot "..\launch-kit.ps1") -Json -Path $feature | Out-String) | ConvertFrom-Json
+        $bashFindings = @($bashJson.findings | ForEach-Object { "$($_.category)|$($_.severity)|$($_.message)|$($_.source)|$($_.kind)" })
+        $psFindings = @($psJson.findings | ForEach-Object { "$($_.category)|$($_.severity)|$($_.message)|$($_.source)|$($_.kind)" })
+        Assert "json parity: findings match Bash" (($bashFindings -join "`n") -eq ($psFindings -join "`n"))
+        Assert "json parity: checklist matches Bash" ((@($bashJson.checklist) -join "`n") -eq (@($psJson.checklist) -join "`n"))
+        Assert "json parity: exit code matches Bash" ($bashJson.exitCode -eq $psJson.exitCode)
+    }
 }
 finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

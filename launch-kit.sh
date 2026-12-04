@@ -4,8 +4,9 @@
 # Checks:
 #   1. Is this folder a Git repository?
 #   2. README / LICENSE / .gitignore / project metadata present?
-#   3. Does the README reference files that do not exist, or documented
-#      scripts / package managers / runtimes that contradict the manifest?
+#   3. Does the README reference files that do not exist, differ in case
+#      from the tracked path, or document scripts / managers / runtimes that
+#      contradict the manifest or lack their executable bit?
 #   4. Likely secrets and personal absolute paths in tracked files?
 #   5. GitHub protections (branch rules, Dependabot, secret push protection):
 #      enabled via the gh CLI with --apply, or explained for manual setup.
@@ -15,6 +16,8 @@
 #   launch-kit.sh                  dry-run checks on the current folder
 #   launch-kit.sh --path DIR       check another folder
 #   launch-kit.sh --apply          enable GitHub guards + write the checklist
+#   launch-kit.sh --strict         exit 2 when local warnings remain
+#   launch-kit.sh --json           machine-readable findings and checklist
 #
 # Dry-run by default. Never deletes files, never force-pushes, never touches
 # remotes, never publishes anything. Guard payloads mirror gh-guard exactly.
@@ -25,6 +28,9 @@ set -u
 
 TARGET="."
 APPLY=0
+STRICT=0
+JSON_OUT=0
+VERSION="1.0.0"
 
 BRANCH_JSON='{"name":"protect-default-branch","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
 SECRET_JSON='{"security_and_analysis":{"secret_scanning_push_protection":{"status":"enabled"}}}'
@@ -37,14 +43,25 @@ else
     C_OK=""; C_WARN=""; C_ERR=""; C_SEC=""; C_OFF=""
 fi
 
-ok()      { printf '%s[+]%s %s\n' "$C_OK" "$C_OFF" "$1"; }
-warn()    { printf '%s[!]%s %s\n' "$C_WARN" "$C_OFF" "$1"; }
-err()     { printf '%s[x]%s %s\n' "$C_ERR" "$C_OFF" "$1"; }
-section() { printf '\n%s== %s ==%s\n' "$C_SEC" "$1" "$C_OFF"; }
+ui()      { [ "$JSON_OUT" -eq 1 ] || printf '%s\n' "$*"; }
+ok()      { [ "$JSON_OUT" -eq 1 ] || printf '%s[+]%s %s\n' "$C_OK" "$C_OFF" "$1"; }
+warn()    { [ "$JSON_OUT" -eq 1 ] || printf '%s[!]%s %s\n' "$C_WARN" "$C_OFF" "$1"; }
+err()     { [ "$JSON_OUT" -eq 1 ] || printf '%s[x]%s %s\n' "$C_ERR" "$C_OFF" "$1"; }
+section() { [ "$JSON_OUT" -eq 1 ] || printf '\n%s== %s ==%s\n' "$C_SEC" "$1" "$C_OFF"; }
 
 usage() {
-    printf 'Usage: launch-kit.sh [--path DIR] [--apply] [--dry-run]\n' >&2
+    printf 'Usage: launch-kit.sh [--path DIR] [--apply] [--dry-run] [--strict] [--json]\n' >&2
     exit 1
+}
+
+json_escape() {
+    local s=$1
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/\\r}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
 }
 
 # --- checks -------------------------------------------------------------------
@@ -77,6 +94,23 @@ check_env_note() {
     if [ -z "$F_GITIGNORE" ]; then printf '.env exists but there is no .gitignore'; return 0; fi
     if grep -qi '\.env' "$1/$F_GITIGNORE" 2>/dev/null; then return 0; fi
     printf '.env exists but is not covered by .gitignore'
+}
+
+find_local_sensitive() {  # $1 root; untracked, unignored sensitive files (names only)
+    is_git_repo "$1" || return 0
+    command -v git >/dev/null 2>&1 || return 0
+    local f b lower
+    while IFS= read -r -d '' f; do
+        b=${f##*/}
+        lower=$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')
+        case $lower in
+            .env) continue ;;
+            .env.example|.env.sample|.env.template) continue ;;
+            .env.*|*.pem|*.key|id_rsa|id_ed25519|.npmrc|.pypirc) ;;
+            *) continue ;;
+        esac
+        printf '%s\n' "${f#"$1"/}"
+    done < <(git -C "$1" ls-files --others --exclude-standard -z 2>/dev/null)
 }
 
 scan_targets() {
@@ -231,7 +265,7 @@ doc_token() {  # $1 token, $2 line; prints the path token or nothing
 }
 
 
-declare -A DOC_TRACKED=()
+declare -A DOC_TRACKED=() DOC_TRACKED_LOWER=() DOC_TRACKED_MODE=()
 DOC_TRACKED_ROOT=""
 DOC_TRACKED_STATE=0  # 0 unset, 1 loaded, 2 unavailable (no git or not a repo)
 
@@ -241,10 +275,19 @@ doc_tracked() {  # $1 root; true when the git file list is available
         return
     fi
     DOC_TRACKED_ROOT=$1
-    DOC_TRACKED=()
+    DOC_TRACKED=(); DOC_TRACKED_LOWER=(); DOC_TRACKED_MODE=()
     DOC_TRACKED_STATE=2
     if command -v git >/dev/null 2>&1 && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        while IFS= read -r -d '' f; do DOC_TRACKED["$f"]=1; done < <(git -C "$1" ls-files -z 2>/dev/null)
+        local entry meta path mode
+        while IFS= read -r -d '' entry; do
+            meta=${entry%%$'\t'*}
+            path=${entry#*$'\t'}
+            [ -n "$path" ] || continue
+            mode=${meta%% *}
+            DOC_TRACKED["$path"]=1
+            DOC_TRACKED_MODE["$path"]=$mode
+            DOC_TRACKED_LOWER["${path,,}"]="$path"
+        done < <(git -C "$1" ls-files -s -z 2>/dev/null)
         DOC_TRACKED_STATE=1
     fi
     [ "$DOC_TRACKED_STATE" -eq 1 ]
@@ -252,7 +295,7 @@ doc_tracked() {  # $1 root; true when the git file list is available
 
 
 doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
-    local root=$1 doc=$2 docdir base ln tok ctx t rel had_nc=0
+    local root=$1 doc=$2 docdir base ln tok ctx t rel actual trimmed had_nc=0 first=0 case_fix=0 direct=0
     [ -f "$doc" ] || return 0
     docdir=$(dirname "$doc")
     base=${doc#"$root"/}
@@ -262,22 +305,43 @@ doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
     while IFS=$'\t' read -r ln tok ctx; do
         t=$(doc_token "$tok" "$ctx")
         [ -n "$t" ] || continue
-        [ -n "${DOC_SEEN[$t]:-}" ] && continue
+        first=1
+        [ -n "${DOC_SEEN[$t]:-}" ] && first=0
         DOC_SEEN[$t]=1
+        rel=""; actual=""; case_fix=0
         if [ -e "$root/$t" ]; then
             rel=$t
         elif [ -e "$docdir/$t" ]; then
             rel=${docdir#"$root"}
             rel=${rel#/}
             if [ -n "$rel" ]; then rel="$rel/$t"; else rel=$t; fi
-        else
-            printf 'missing-resource|%s:%s|documentation references a file that does not exist: %s\n' "$base" "$ln" "$t"
-            continue
+        elif doc_tracked "$root"; then
+            actual=${DOC_TRACKED_LOWER["${t,,}"]:-}
+            if [ -n "$actual" ]; then rel=$actual; case_fix=1; fi
         fi
         while [ "${rel#./}" != "$rel" ]; do rel=${rel#./}; done
-        if doc_tracked "$root" && [ -z "${DOC_TRACKED[$rel]:-}" ]; then
-            printf 'untracked-resource|%s:%s|documentation references a file that exists but is not tracked by git: %s\n' "$base" "$ln" "$t"
+        if doc_tracked "$root" && [ -n "$rel" ]; then
+            actual=${DOC_TRACKED_LOWER["${rel,,}"]:-}
+            if [ "$case_fix" -eq 1 ] || { [ -z "${DOC_TRACKED[$rel]:-}" ] && [ -n "$actual" ]; }; then
+                [ "$first" -eq 1 ] && printf 'case-mismatch|%s:%s|documented path %s differs in case from tracked path %s\n' "$base" "$ln" "$t" "$actual"
+                rel=$actual
+            elif [ -z "${DOC_TRACKED[$rel]:-}" ]; then
+                [ "$first" -eq 1 ] && printf 'untracked-resource|%s:%s|documentation references a file that exists but is not tracked by git: %s\n' "$base" "$ln" "$t"
+                rel=""
+            fi
+        elif [ "$first" -eq 1 ] && [ -z "$rel" ]; then
+            printf 'missing-resource|%s:%s|documentation references a file that does not exist: %s\n' "$base" "$ln" "$t"
         fi
+        case $rel in *.sh|*.bash) ;; *) continue ;; esac
+        [ "${DOC_TRACKED_MODE[$rel]:-}" = "100644" ] || continue
+        trimmed=${ctx#"${ctx%%[![:space:]]*}"}
+        trimmed=${trimmed#\$ }
+        direct=0
+        case $trimmed in
+            "./${t#./}"|"./${t#./} "*) direct=1 ;;
+        esac
+        [ "$direct" -eq 1 ] || continue
+        printf 'executable-bit|%s:%s|documented script is invoked directly but is not executable in git: %s\n' "$base" "$ln" "$t"
     done < <(doc_commands "$doc")
     [ "$had_nc" -eq 1 ] || shopt -u nocasematch
 }
@@ -438,6 +502,7 @@ check_guards() {  # $1 = slug (may be empty)
 }
 
 show_guard() {  # $1 label, $2 state, $3 ok-text
+    [ "$JSON_OUT" -eq 1 ] && return 0
     local label=$1 state=$2 oktext=$3 msg="" color="$C_WARN" sym="!"
     case $state in
         ok)           msg=$oktext ;;
@@ -451,6 +516,7 @@ show_guard() {  # $1 label, $2 state, $3 ok-text
 }
 
 show_guards() {
+    [ "$JSON_OUT" -eq 1 ] && return 0
     if [ "$GUARD_BRANCH" = "explain" ]; then
         warn "gh not usable here (missing, no GitHub remote, or repo unreachable) - enable manually in repo Settings:"
         printf '    Branches > Rules > Rulesets: block force-push and default-branch deletion\n'
@@ -485,6 +551,75 @@ build_checklist() {
     [ "${#CHECKLIST[@]}" -gt 0 ] || CHECKLIST+=("All clear - give the repo a final read-through, then publish when ready")
 }
 
+# --- machine-readable output --------------------------------------------------
+
+F_CAT=(); F_SEV=(); F_MSG=(); F_SRC=(); F_KIND=()
+
+finding_add() {  # category severity message source kind
+    F_CAT+=("$1"); F_SEV+=("$2"); F_MSG+=("$3"); F_SRC+=("$4"); F_KIND+=("$5")
+}
+
+emit_json() {  # $1 root, $2 is_repo, $3 exit code
+    local root=$1 is_repo=$2 code=$3 i n
+    F_CAT=(); F_SEV=(); F_MSG=(); F_SRC=(); F_KIND=()
+    if [ "$is_repo" -eq 0 ]; then
+        finding_add "repository" "error" "not a Git repository (.git not found)" "" ""
+    fi
+    [ -n "$F_README" ]    || finding_add "project-files" "warning" "README not found" "" ""
+    [ -n "$F_LICENSE" ]   || finding_add "project-files" "warning" "LICENSE not found" "" ""
+    [ -n "$F_GITIGNORE" ] || finding_add "project-files" "warning" ".gitignore not found" "" ""
+    [ -n "$F_METADATA" ]  || finding_add "project-files" "warning" "no project metadata (package.json, pyproject.toml, go.mod, ...)" "" ""
+    local h kind src msg
+    for h in "${doc_issues[@]}"; do
+        kind=${h%%|*}; src=${h#*|}; msg=${src#*|}; src=${src%%|*}
+        finding_add "documentation" "warning" "$msg" "$src" "$kind"
+    done
+    for h in "${secret_hits[@]}"; do
+        src=${h#* -> }
+        [ "$src" = "$h" ] && src=""
+        finding_add "secrets" "error" "possible secret: $h" "$src" ""
+    done
+    [ -n "$env_note" ] && finding_add "environment" "warning" "$env_note" ".env" ""
+    for h in "${local_sensitive[@]}"; do
+        finding_add "secrets" "warning" "sensitive local file is untracked and not ignored: $h" "$h" ""
+    done
+    for h in "${path_hits[@]}"; do
+        src=${h#* -> }
+        [ "$src" = "$h" ] && src=""
+        finding_add "personal-paths" "warning" "personal path: $h" "$src" ""
+    done
+
+    printf '{\n'
+    printf '  "tool": "github-project-launch-kit",\n'
+    printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
+    printf '  "root": "%s",\n' "$(json_escape "$root")"
+    printf '  "mode": "%s",\n' "$([ "$APPLY" -eq 1 ] && printf apply || printf dry-run)"
+    printf '  "strict": %s,\n' "$([ "$STRICT" -eq 1 ] && printf true || printf false)"
+    printf '  "isGitRepo": %s,\n' "$([ "$is_repo" -eq 1 ] && printf true || printf false)"
+    printf '  "guards": {"branch": "%s", "dependabot": "%s", "secretPush": "%s"},\n' \
+        "$(json_escape "$GUARD_BRANCH")" "$(json_escape "$GUARD_DEP")" "$(json_escape "$GUARD_SECRET")"
+    printf '  "findings": ['
+    n=${#F_CAT[@]}
+    for ((i = 0; i < n; i++)); do
+        [ "$i" -eq 0 ] && printf '\n' || printf ',\n'
+        printf '    {"category": "%s", "severity": "%s", "message": "%s", "source": "%s", "kind": "%s"}' \
+            "$(json_escape "${F_CAT[$i]}")" "$(json_escape "${F_SEV[$i]}")" \
+            "$(json_escape "${F_MSG[$i]}")" "$(json_escape "${F_SRC[$i]}")" "$(json_escape "${F_KIND[$i]}")"
+    done
+    [ "$n" -gt 0 ] && printf '\n'
+    printf '  ],\n'
+    printf '  "checklist": ['
+    n=${#CHECKLIST[@]}
+    for ((i = 0; i < n; i++)); do
+        [ "$i" -eq 0 ] && printf '\n' || printf ',\n'
+        printf '    "%s"' "$(json_escape "${CHECKLIST[$i]}")"
+    done
+    [ "$n" -gt 0 ] && printf '\n'
+    printf '  ],\n'
+    printf '  "exitCode": %s\n' "$code"
+    printf '}\n'
+}
+
 # --- main ---------------------------------------------------------------------
 
 main() {
@@ -494,6 +629,8 @@ main() {
             --path)    [ -n "${2:-}" ] || usage; TARGET="$2"; shift 2 ;;
             --apply)   APPLY=1; shift ;;
             --dry-run) shift ;;  # dry-run is already the default; accepted for explicitness
+            --strict)  STRICT=1; shift ;;
+            --json)    JSON_OUT=1; shift ;;
             -h|--help) usage ;;
             *)         echo "unknown arg: $1" >&2; usage ;;
         esac
@@ -501,10 +638,11 @@ main() {
     local root
     root=$(cd "$TARGET" 2>/dev/null && pwd) || { err "folder not found: $TARGET"; exit 1; }
 
-    printf 'GitHub Project Launch Kit\n'
-    printf 'folder : %s\n' "$root"
-    if [ "$APPLY" -eq 1 ]; then printf 'mode   : apply\n'
-    else printf 'mode   : dry run (nothing will be changed)\n'; fi
+    ui 'GitHub Project Launch Kit'
+    ui "version: $VERSION"
+    ui "folder : $root"
+    if [ "$APPLY" -eq 1 ]; then ui 'mode   : apply'
+    else ui 'mode   : dry run (nothing will be changed)'; fi
 
     # 1. Repository
     section "Repository"
@@ -540,10 +678,11 @@ main() {
 
     # 4. Secrets & personal paths
     section "Secrets & personal paths"
-    local -a secret_hits=() path_hits=()
+    local -a secret_hits=() path_hits=() local_sensitive=()
     local h
     while IFS= read -r h; do [ -n "$h" ] && secret_hits+=("$h"); done < <(find_matches "$root" "secrets")
     while IFS= read -r h; do [ -n "$h" ] && path_hits+=("$h");   done < <(find_matches "$root" "paths")
+    while IFS= read -r h; do [ -n "$h" ] && local_sensitive+=("$h"); done < <(find_local_sensitive "$root")
     local env_note; env_note=$(check_env_note "$root")
 
     if [ "${#secret_hits[@]}" -gt 0 ]; then
@@ -552,6 +691,7 @@ main() {
         ok "no obvious secrets in tracked files"
     fi
     [ -n "$env_note" ] && warn "$env_note"
+    for h in "${local_sensitive[@]}"; do warn "sensitive local file is untracked and not ignored: $h"; done
     if [ "${#path_hits[@]}" -gt 0 ]; then
         for h in "${path_hits[@]}"; do warn "personal path: $h"; done
     else
@@ -581,11 +721,12 @@ main() {
         src=${h#*|}
         doc_items+=("Fix documentation drift: ${src#*|}")
     done
+    for h in "${local_sensitive[@]}"; do pending+=("Ignore or remove sensitive local file: $h"); done
     build_checklist "$is_repo" "$F_README" "$F_LICENSE" "$F_GITIGNORE" "$F_METADATA" \
         "${#secret_hits[@]}" "${#path_hits[@]}" "$env_note" \
         ${doc_items[@]+"${doc_items[@]}"} ${pending[@]+"${pending[@]}"}
     local item
-    for item in "${CHECKLIST[@]}"; do printf '  - [ ] %s\n' "$item"; done
+    for item in "${CHECKLIST[@]}"; do ui "  - [ ] $item"; done
     if [ "$APPLY" -eq 1 ]; then
         if [ -e "$root/LAUNCH-CHECKLIST.md" ]; then
             warn "LAUNCH-CHECKLIST.md already exists - left untouched"
@@ -598,12 +739,29 @@ main() {
         fi
     fi
 
-    printf '\n'
+    local local_warn=0
+    [ -n "$F_README" ]    || local_warn=$((local_warn + 1))
+    [ -n "$F_LICENSE" ]   || local_warn=$((local_warn + 1))
+    [ -n "$F_GITIGNORE" ] || local_warn=$((local_warn + 1))
+    [ -n "$F_METADATA" ]  || local_warn=$((local_warn + 1))
+    [ -n "$env_note" ]    && local_warn=$((local_warn + 1))
+    local_warn=$((local_warn + ${#doc_issues[@]} + ${#path_hits[@]} + ${#local_sensitive[@]}))
+    local code=0
+    if [ "$is_repo" -eq 0 ] || [ "${#secret_hits[@]}" -gt 0 ]; then code=1
+    elif [ "$STRICT" -eq 1 ] && [ "$local_warn" -gt 0 ]; then code=2
+    fi
+
+    ui ''
     if [ "$APPLY" -eq 1 ]; then ok "Done. Nothing was deleted, force-pushed or published."
     else warn "dry run - nothing changed. Re-run with --apply to enable guards and write LAUNCH-CHECKLIST.md."; fi
+    if [ "$STRICT" -eq 1 ]; then
+        if [ "$code" -eq 2 ]; then warn "strict: $local_warn local finding(s) remain"
+        elif [ "$code" -eq 0 ]; then ok "strict: no actionable local findings"
+        fi
+    fi
 
-    if [ "$is_repo" -eq 0 ] || [ "${#secret_hits[@]}" -gt 0 ]; then exit 1; fi
-    exit 0
+    [ "$JSON_OUT" -eq 1 ] && emit_json "$root" "$is_repo" "$code"
+    exit "$code"
 }
 
 # --- entry point --------------------------------------------------------------

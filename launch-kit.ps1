@@ -7,8 +7,9 @@
   Read-only checks by default (dry run):
     1. Is this folder a Git repository?
     2. README / LICENSE / .gitignore / project metadata present?
-   3. Does the README reference files that do not exist, or documented
-      scripts / package managers / runtimes that contradict the manifest?
+       3. Does the README reference files that do not exist, differ in case
+      from the tracked path, or document scripts / managers / runtimes that
+      contradict the manifest or lack their executable bit?
    4. Likely secrets and personal absolute paths in tracked files?
    5. GitHub protections (branch rules, Dependabot, secret push protection):
        enabled via the gh CLI with -Apply, or explained for manual setup.
@@ -26,15 +27,21 @@
 
 .NOTES
   Requires git. gh CLI is optional and only used for GitHub protections.
-  Exit code 1 when the folder is not a git repo or likely secrets were found.
+  Exit code 1 when the folder is not a git repo or likely secrets were found;
+  2 with -Strict when local warnings remain; 0 otherwise.
+  -Json prints one JSON object instead of the text report.
 #>
 param(
     [string]$Path = ".",
     [switch]$Apply,
-    [switch]$DryRun  # dry-run is already the default; accepted for explicitness
+    [switch]$DryRun,  # dry-run is already the default; accepted for explicitness
+    [switch]$Strict,
+    [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
+$script:Version = "1.0.0"
+$script:JsonOut = [bool]$Json
 
 # --- constants ----------------------------------------------------------------
 
@@ -84,6 +91,7 @@ try {
 } catch { }
 
 function Out-Finding([string]$Symbol, [string]$Color, [string]$Text) {
+    if ($script:JsonOut) { return }
     if ($script:UseColor) {
         Write-Host "[$Symbol] " -ForegroundColor $Color -NoNewline
         Write-Host $Text
@@ -94,6 +102,7 @@ function Ok([string]$Text)   { Out-Finding '+' 'Green'  $Text }
 function Warn([string]$Text) { Out-Finding '!' 'Yellow' $Text }
 function Err([string]$Text)  { Out-Finding 'x' 'Red'    $Text }
 function Section([string]$Name) {
+    if ($script:JsonOut) { return }
     Write-Host ""
     if ($script:UseColor) { Write-Host "== $Name ==" -ForegroundColor Cyan }
     else { Write-Host "== $Name ==" }
@@ -147,6 +156,24 @@ function Get-EnvNote([string]$Dir, [hashtable]$Files) {
     $lines = @(Get-Content -LiteralPath (Join-Path $Dir $Files.Gitignore) -ErrorAction SilentlyContinue)
     if (@($lines) -match '\.env') { return "" }
     return ".env exists but is not covered by .gitignore"
+}
+
+function Find-LocalSensitive([string]$Dir) {
+    if (-not (Test-GitRepo $Dir) -or -not (Test-CommandAvailable "git")) { return @() }
+    $r = Invoke-Native "git" @("-C", $Dir, "ls-files", "--others", "--exclude-standard")
+    if (-not $r.Ok) { return @() }
+    $hits = @()
+    foreach ($p in ($r.Output -split "`r?`n")) {
+        if (-not $p) { continue }
+        $name = Split-Path $p -Leaf
+        if ($name -eq '.env') { continue }
+        if ($name -match '^\.env\.(example|sample|template)$') { continue }
+        if ($name -match '^\.env\.' -or $name -match '\.(pem|key)$' -or
+            $name -in @('id_rsa','id_ed25519','.npmrc','.pypirc')) {
+            $hits += $p.Replace('\', '/')
+        }
+    }
+    return $hits
 }
 
 function Get-ScanTargets([string]$Dir) {
@@ -235,7 +262,8 @@ function Get-RelPath([string]$Base, [string]$Full) {
         $docRel = Get-RelPath $Root $DocPath
         $findings = New-Object System.Collections.ArrayList
         $seen = New-Object System.Collections.Hashtable
-        $tracked = $null
+        $trackedLower = @{}
+        $trackedMode = @{}
         $inWorkTree = $false
         $probe = $Root
         while ($probe) {
@@ -245,37 +273,77 @@ function Get-RelPath([string]$Base, [string]$Full) {
             $probe = $parent
         }
         if ($inWorkTree) {
-            $tracked = @{}
-            foreach ($p in ((& git -C $Root ls-files -z 2>$null) -split "`0")) {
-                if ($p) { $tracked[$p.Replace('\', '/')] = $true }
+            foreach ($entry in @(& git -C $Root ls-files -s 2>$null)) {
+                if ($entry -match '^(\d{6})\s+[0-9a-f]+\s+\d+\t(.+)$') {
+                    $mode = $Matches[1]
+                    $path = $Matches[2].Replace('\', '/')
+                    $trackedLower[$path.ToLowerInvariant()] = $path
+                    $trackedMode[$path.ToLowerInvariant()] = $mode
+                }
             }
         }
         foreach ($c in (Get-DocCandidates $Text)) {
             $t = Get-DocPathToken $c.Token $c.Text
-            if (-not $t -or $seen.ContainsKey($t)) { continue }
+            if (-not $t) { continue }
+            $first = -not $seen.ContainsKey($t)
             $seen[$t] = $true
-            $exists = (Test-Path -LiteralPath (Join-Path $docDir $t)) -or
-                      (Test-Path -LiteralPath (Join-Path $Root $t))
-            if ($exists) {
-                if ($null -ne $tracked) {
-                    $full = Join-Path $docDir $t
-                    if (-not (Test-Path -LiteralPath $full)) { $full = Join-Path $Root $t }
-                    $rel = (Get-RelPath $Root $full).Replace('\', '/')
-                    while ($rel.StartsWith('./')) { $rel = $rel.Substring(2) }
-                    if (-not $tracked.ContainsKey($rel)) {
+            $rel = ""
+            $caseFix = $false
+            if (Test-Path -LiteralPath (Join-Path $docDir $t)) {
+                $rel = (Get-RelPath $Root (Join-Path $docDir $t)).Replace('\', '/')
+            }
+            elseif (Test-Path -LiteralPath (Join-Path $Root $t)) {
+                $rel = (Get-RelPath $Root (Join-Path $Root $t)).Replace('\', '/')
+            }
+            elseif ($inWorkTree) {
+                $actual = $trackedLower[$t.ToLowerInvariant()]
+                if ($actual) { $rel = $actual; $caseFix = $true }
+            }
+            while ($rel.StartsWith('./')) { $rel = $rel.Substring(2) }
+            if ($inWorkTree -and $rel) {
+                $key = $rel.ToLowerInvariant()
+                $actual = $trackedLower[$key]
+                $exact = ($actual -and ($actual -ceq $rel))
+                if ($caseFix -or (-not $exact -and $actual)) {
+                    if ($first) {
+                        [void]$findings.Add([pscustomobject]@{
+                            Kind    = 'case-mismatch'
+                            Source  = ("{0}:{1}" -f $docRel, $c.Line)
+                            Message = ("documented path {0} differs in case from tracked path {1}" -f $t, $actual)
+                        })
+                    }
+                    $rel = $actual
+                }
+                elseif (-not $exact) {
+                    if ($first) {
                         [void]$findings.Add([pscustomobject]@{
                             Kind    = 'untracked-resource'
                             Source  = ("{0}:{1}" -f $docRel, $c.Line)
                             Message = ("documentation references a file that exists but is not tracked by git: {0}" -f $t)
                         })
                     }
+                    $rel = ""
                 }
-                continue
             }
+            elseif ($first -and -not $rel) {
+                [void]$findings.Add([pscustomobject]@{
+                    Kind    = 'missing-resource'
+                    Source  = ("{0}:{1}" -f $docRel, $c.Line)
+                    Message = ("documentation references a file that does not exist: {0}" -f $t)
+                })
+            }
+            if ($rel -notmatch '\.(sh|bash)$') { continue }
+            if ($trackedMode[$rel.ToLowerInvariant()] -ne '100644') { continue }
+            $trim = $c.Text.Trim()
+            if ($trim.StartsWith('$ ')) { $trim = $trim.Substring(2).Trim() }
+            $execT = $t -replace '^\./', ''
+            $direct = ($trim -eq "./$execT") -or
+                      ($trim.StartsWith("./$execT ", [StringComparison]::OrdinalIgnoreCase))
+            if (-not $direct) { continue }
             [void]$findings.Add([pscustomobject]@{
-                Kind    = 'missing-resource'
+                Kind    = 'executable-bit'
                 Source  = ("{0}:{1}" -f $docRel, $c.Line)
-                Message = ("documentation references a file that does not exist: {0}" -f $t)
+                Message = ("documented script is invoked directly but is not executable in git: {0}" -f $t)
             })
         }
         return $findings
@@ -483,6 +551,7 @@ function Show-Guard([string]$Label, [string]$State, [string]$OkText) {
 }
 
 function Show-Guards([object]$Guards, [bool]$Apply) {
+    if ($script:JsonOut) { return }
     if ($Guards["Branch"] -eq "explain") {
         Warn "gh not usable here (missing, no GitHub remote, or repo unreachable) - enable manually in repo Settings:"
         Write-Host "    Branches > Rules > Rulesets: block force-push and default-branch deletion"
@@ -525,6 +594,7 @@ function New-Checklist([bool]$IsRepo, [hashtable]$Files, [array]$Secrets, [array
 }
 
 function Show-Checklist([string[]]$Items) {
+    if ($script:JsonOut) { return }
     foreach ($i in $Items) { Write-Host "  - [ ] $i" }
 }
 
@@ -537,6 +607,51 @@ function Write-ChecklistFile([string]$Root, [string[]]$Items) {
     Ok "wrote LAUNCH-CHECKLIST.md"
 }
 
+function Write-JsonResult([string]$Root, [bool]$IsRepo, [int]$Code, [hashtable]$Files,
+                         [array]$DocIssues, [array]$Secrets, [array]$Paths, [string]$EnvNote,
+                         [array]$LocalSensitive, [array]$Items, [object]$Guards) {
+    $findings = @()
+    if (-not $IsRepo) {
+        $findings += [ordered]@{ category = 'repository'; severity = 'error'; message = 'not a Git repository (.git not found)'; source = ''; kind = '' }
+    }
+    if (-not $Files.Readme)    { $findings += [ordered]@{ category = 'project-files'; severity = 'warning'; message = 'README not found'; source = ''; kind = '' } }
+    if (-not $Files.License)   { $findings += [ordered]@{ category = 'project-files'; severity = 'warning'; message = 'LICENSE not found'; source = ''; kind = '' } }
+    if (-not $Files.Gitignore) { $findings += [ordered]@{ category = 'project-files'; severity = 'warning'; message = '.gitignore not found'; source = ''; kind = '' } }
+    if (-not $Files.Metadata)  { $findings += [ordered]@{ category = 'project-files'; severity = 'warning'; message = 'no project metadata (package.json, pyproject.toml, go.mod, ...)'; source = ''; kind = '' } }
+    foreach ($d in $DocIssues) {
+        $findings += [ordered]@{ category = 'documentation'; severity = 'warning'; message = $d.Message; source = $d.Source; kind = $d.Kind }
+    }
+    foreach ($s in $Secrets) {
+        $src = ""
+        if ($s -match ' -> (.+)$') { $src = $Matches[1] }
+        $findings += [ordered]@{ category = 'secrets'; severity = 'error'; message = "possible secret: $s"; source = $src; kind = '' }
+    }
+    if ($EnvNote) {
+        $findings += [ordered]@{ category = 'environment'; severity = 'warning'; message = $EnvNote; source = '.env'; kind = '' }
+    }
+    foreach ($s in $LocalSensitive) {
+        $findings += [ordered]@{ category = 'secrets'; severity = 'warning'; message = "sensitive local file is untracked and not ignored: $s"; source = $s; kind = '' }
+    }
+    foreach ($p in $Paths) {
+        $src = ""
+        if ($p -match ' -> (.+)$') { $src = $Matches[1] }
+        $findings += [ordered]@{ category = 'personal-paths'; severity = 'warning'; message = "personal path: $p"; source = $src; kind = '' }
+    }
+    $result = [ordered]@{
+        tool       = 'github-project-launch-kit'
+        version    = $script:Version
+        root       = $Root
+        mode       = $(if ($Apply) { 'apply' } else { 'dry-run' })
+        strict     = [bool]$Strict
+        isGitRepo  = $IsRepo
+        guards     = [ordered]@{ branch = $Guards['Branch']; dependabot = $Guards['Dependabot']; secretPush = $Guards['SecretPush'] }
+        findings   = @($findings)
+        checklist  = @($Items)
+        exitCode   = $Code
+    }
+    $result | ConvertTo-Json -Depth 6
+}
+
 # --- main ---------------------------------------------------------------------
 
 function Main {
@@ -544,10 +659,13 @@ function Main {
     if (-not (Test-Path -LiteralPath $Path)) { Err "folder not found: $Path"; exit 1 }
     $root = (Resolve-Path -LiteralPath $Path).Path
 
-    Write-Host "GitHub Project Launch Kit"
-    Write-Host "folder : $root"
-    if ($Apply) { Write-Host "mode   : apply" }
-    else        { Write-Host "mode   : dry run (nothing will be changed)" }
+    if (-not $script:JsonOut) {
+        Write-Host "GitHub Project Launch Kit"
+        Write-Host "version: $script:Version"
+        Write-Host "folder : $root"
+        if ($Apply) { Write-Host "mode   : apply" }
+        else        { Write-Host "mode   : dry run (nothing will be changed)" }
+    }
 
     if ($Apply) {
         $script:fRuleset = Join-Path ([IO.Path]::GetTempPath()) "launch-kit-ruleset.json"
@@ -585,10 +703,12 @@ function Main {
         Section "Secrets & personal paths"
         $secrets = @(Find-Secrets $root)
         $paths   = @(Find-PersonalPaths $root)
+        $localSensitive = @(Find-LocalSensitive $root)
         $envNote = Get-EnvNote $root $files
         if ($secrets.Count -gt 0) { foreach ($s in $secrets) { Err "possible secret: $s" } }
         else { Ok "no obvious secrets in tracked files" }
         if ($envNote) { Warn $envNote }
+        foreach ($s in $localSensitive) { Warn "sensitive local file is untracked and not ignored: $s" }
         if ($paths.Count -gt 0) { foreach ($p in $paths) { Warn "personal path: $p" } }
         else { Ok "no personal paths found" }
 
@@ -605,7 +725,8 @@ function Main {
         # 6. Launch checklist
         Section "Launch checklist"
         $docItems = @($docIssues | ForEach-Object { "Fix documentation drift: " + $_.Message })
-        $pending = @($docItems) + @(Get-PendingGuardItems $guards)
+        $sensitiveItems = @($localSensitive | ForEach-Object { "Ignore or remove sensitive local file: $_" })
+        $pending = @($docItems) + @(Get-PendingGuardItems $guards) + @($sensitiveItems)
         $items = @(New-Checklist $isRepo $files $secrets $paths $envNote $pending)
         Show-Checklist $items
         if ($Apply) { Write-ChecklistFile $root $items }
@@ -614,12 +735,31 @@ function Main {
         if ($Apply) { Remove-Item $script:fRuleset, $script:fSecret -ErrorAction SilentlyContinue }
     }
 
-    Write-Host ""
-    if ($Apply) { Ok "Done. Nothing was deleted, force-pushed or published." }
-    else        { Warn "dry run - nothing changed. Re-run with -Apply to enable guards and write LAUNCH-CHECKLIST.md." }
+    $localWarn = 0
+    if (-not $files.Readme)    { $localWarn++ }
+    if (-not $files.License)   { $localWarn++ }
+    if (-not $files.Gitignore) { $localWarn++ }
+    if (-not $files.Metadata)  { $localWarn++ }
+    if ($envNote)              { $localWarn++ }
+    $localWarn += $docIssues.Count + $paths.Count + $localSensitive.Count
+    $code = 0
+    if ((-not $isRepo) -or ($secrets.Count -gt 0)) { $code = 1 }
+    elseif ($Strict -and $localWarn -gt 0) { $code = 2 }
 
-    if ((-not $isRepo) -or ($secrets.Count -gt 0)) { exit 1 }
-    exit 0
+    if (-not $script:JsonOut) {
+        Write-Host ""
+        if ($Apply) { Ok "Done. Nothing was deleted, force-pushed or published." }
+        else        { Warn "dry run - nothing changed. Re-run with -Apply to enable guards and write LAUNCH-CHECKLIST.md." }
+        if ($Strict) {
+            if ($code -eq 2) { Warn "strict: $localWarn local finding(s) remain" }
+            elseif ($code -eq 0) { Ok "strict: no actionable local findings" }
+        }
+    }
+
+    if ($script:JsonOut) {
+        Write-JsonResult $root $isRepo $code $files $docIssues $secrets $paths $envNote $localSensitive $items $guards
+    }
+    exit $code
 }
 
 # --- entry point --------------------------------------------------------------
