@@ -211,9 +211,33 @@ bash release.sh
 
 This writes `dist/github-project-launch-kit-1.0.0.tar.gz` and `.zip` (when a
 zip tool is available), plus `.sha256` checksums. The archives contain the two
-implementations and this README. Verify an archive by extracting it and running
-`launch-kit.sh --strict --path <fixture>` or
-`launch-kit.ps1 -Strict -Path <fixture>`.
+implementations and this README.
+
+The archives are tested as archives, not as source:
+
+```bash
+bash release.sh
+bash tests/release-test.sh
+```
+
+That extracts both of them into a temporary folder and runs the documented
+examples from the extracted copies, so it catches a stale or incomplete
+archive that the source suites cannot see. Both archives are checked for the
+same files, the dry run on the current folder (exit `1` outside a repo), and
+`--path` on a clean repository (exit `0`) through both ports. The tar.gz then
+covers the full gate: exit `0`/`2`/`1` for six fixtures through both ports,
+the `--json`/`-Json` structure (parsed by `tests/json-check.awk`, no `jq` or
+python needed), LF versus CRLF findings, `--apply` writing only
+`LAUNCH-CHECKLIST.md`, and that every dry run leaves the target folder byte
+for byte unchanged. The zip has to extract byte-identical files and reach the
+exit `2` gate itself.
+
+Every fixture path contains a space. `KEEP=1` keeps the work directory for
+inspection; the PowerShell half and the zip are skipped with a printed reason
+when `pwsh`/`powershell` or `unzip` is missing. It fails rather than skips when
+`dist/` has no tar.gz, so run `release.sh` first. Each fixture run starts the
+real script, so on a machine with slow process creation the whole test takes a
+few minutes; it is a release gate, not part of the fast suite.
 
 ## Requirements
 
