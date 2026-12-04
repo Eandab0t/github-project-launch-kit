@@ -29,6 +29,7 @@ elif command -v powershell.exe >/dev/null 2>&1; then
 else
     echo "release: zip unavailable; only the tar.gz was written" >&2
 fi
+rm -rf "$stage"
 
 for file in "$dist/$name.tar.gz" "$dist/$name.zip"; do
     [ -f "$file" ] || continue

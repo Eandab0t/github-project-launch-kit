@@ -199,8 +199,9 @@ true positive fails as a lost detection.
 
 The PowerShell suite also runs the Bash port's JSON output against the same
 fixture and compares findings, checklist and exit code. GitHub Actions runs
-the Bash suite on Ubuntu, macOS and Windows and the PowerShell suite on
-Windows; see `.github/workflows/ci.yml`.
+the Bash suite on Ubuntu and Windows and the PowerShell suite on Windows; see
+`.github/workflows/ci.yml`. macOS needs Bash 4.1+ (the system Bash is 3.2),
+so macOS is supported but is not part of the CI matrix.
 
 ## Release artifacts
 
