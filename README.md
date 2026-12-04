@@ -2,7 +2,20 @@
 
 A small CLI that prepares a folder or repo for GitHub: checks, warnings and a
 launch checklist. No AI, no telemetry, no plugins, no config files.
-Dry-run by default.
+Dry-run by default. Version **1.0.0** release candidate.
+
+## Install
+
+Download `github-project-launch-kit-1.0.0.zip` or `.tar.gz` from the release,
+extract it, and run the script from that folder. On Linux/macOS/Git Bash:
+
+```bash
+chmod +x launch-kit.sh
+./launch-kit.sh --path /path/to/project
+```
+
+Or clone the repository and run the same scripts directly. Nothing is
+installed system-wide and there is no package-manager dependency.
 
 ## Run it
 
@@ -11,6 +24,8 @@ Dry-run by default.
 .\launch-kit.ps1                          # dry-run checks on the current folder
 .\launch-kit.ps1 -Path C:\code\myrepo     # check another folder
 .\launch-kit.ps1 -Apply                   # enable GitHub guards + write LAUNCH-CHECKLIST.md
+.\launch-kit.ps1 -Strict                  # exit 2 if local warnings remain
+.\launch-kit.ps1 -Json                    # machine-readable output
 ```
 
 **Linux / macOS / Git Bash:**
@@ -18,10 +33,12 @@ Dry-run by default.
 ./launch-kit.sh                           # dry-run checks on the current folder
 ./launch-kit.sh --path /srv/code/myrepo   # check another folder
 ./launch-kit.sh --apply                   # enable GitHub guards + write LAUNCH-CHECKLIST.md
+./launch-kit.sh --strict                  # exit 2 if local warnings remain
+./launch-kit.sh --json                    # machine-readable output
 ```
 
 `--dry-run` / `-DryRun` are also accepted explicitly, but dry-run is already
-the default.
+the default. `--strict` and `--json` are independent and can be combined.
 
 ## What it checks
 
@@ -29,8 +46,8 @@ the default.
 |---|---|
 | Repository | Is the folder a Git repository? |
 | Project files | README, LICENSE (or COPYING), .gitignore, project metadata (package.json, pyproject.toml, go.mod, Cargo.toml, *.csproj, ...) |
-| Documentation | README references to files that do not exist or that exist only in the working tree (not tracked by git), and documented npm scripts, package managers or runtimes that contradict the manifest |
-| Secrets & personal paths | Private key blocks, AWS keys, GitHub/Slack/OpenAI/Google tokens, credential-style assignments, exposed `.env`, personal absolute paths (`C:\Users\...`, `E:\...`, `/home/...`, `/Users/...`) |
+| Documentation | README references to files that do not exist, exist only in the working tree (not tracked by git), or differ in capitalization from the tracked path; documented npm scripts, package managers or runtimes that contradict the manifest; directly invoked `.sh` scripts without Git's executable bit |
+| Secrets & personal paths | Private key blocks, AWS keys, GitHub/Slack/OpenAI/Google tokens, credential-style assignments, exposed `.env`, untracked-and-unignored sensitive files (`.env.local`, keys, `.npmrc`), personal absolute paths (`C:\Users\...`, `E:\...`, `/home/...`, `/Users/...`) |
 | GitHub protections | Branch rules, Dependabot alerts, secret push protection — via the `gh` CLI |
 | Launch checklist | Printed every run; written to `LAUNCH-CHECKLIST.md` with `-Apply` |
 
@@ -46,7 +63,12 @@ often illustration than a promise. Generated and build output (`dist/`,
 `coverage/`, `.min.js`), download/create/delete commands, placeholders, URLs,
 MIME types and npm module names are ignored. In a git repo a referenced
 file that exists but is not tracked is reported too, because it disappears
-when the project is transferred; outside a repo that part is skipped. The manifest side reports a documented
+when the project is transferred; a tracked path whose capitalization differs
+from the documentation is reported because it breaks on case-sensitive
+filesystems. A `.sh` script is checked for Git's executable bit only when the
+documentation starts a command with it directly; `bash script.sh`,
+`sh script.sh` and prose mentions are left alone. Outside a repo those Git
+checks are skipped. The manifest side reports a documented
 `npm run <script>` that `package.json` does not define, a single Node lockfile
 that the docs contradict, more than one Node lockfile, and a documented
 `requires Node.js/Python X` that disagrees with the pinned version.
@@ -62,6 +84,17 @@ tool only:
 
 It never deletes files, never force-pushes, never changes remotes and never
 publishes anything.
+
+## Strict mode
+
+`--strict` / `-Strict` turns the local checks into a release gate. It exits
+`2` when any actionable local warning remains: missing project files, doc
+drift, case or executable-bit problems, personal paths, an unignored `.env`,
+or an untracked sensitive file. Existing security exit `1` still wins when the
+folder is not a Git repository or a likely secret is found.
+
+GitHub guard status is not part of strict mode: it depends on `gh`, network and
+repository plan, so it stays advisory and is still listed in the checklist.
 
 ## GitHub protections
 
@@ -85,6 +118,7 @@ Colors are used only when the terminal supports them and `NO_COLOR` is unset.
 
 ```
 GitHub Project Launch Kit
+version: 1.0.0
 folder : C:\code\myrepo
 mode   : dry run (nothing will be changed)
 
@@ -97,10 +131,40 @@ mode   : dry run (nothing will be changed)
 ...
 ```
 
+### JSON
+
+`--json` / `-Json` prints one JSON object and suppresses the text report. It
+never contains secret values, only the finding name and file/line where
+available. Both ports emit the same structure:
+
+```json
+{
+  "tool": "github-project-launch-kit",
+  "version": "1.0.0",
+  "root": "/path/to/project",
+  "mode": "dry-run",
+  "strict": false,
+  "isGitRepo": true,
+  "guards": { "branch": "ok", "dependabot": "ok", "secretPush": "ok" },
+  "findings": [
+    { "category": "documentation", "severity": "warning", "message": "...", "source": "README.md:3", "kind": "missing-resource" }
+  ],
+  "checklist": ["..."],
+  "exitCode": 0
+}
+```
+
+`findings[].category` is one of `repository`, `project-files`, `documentation`,
+`secrets`, `environment` or `personal-paths`. `severity` is `error` or
+`warning`. `kind` is the documentation finding kind, or an empty string.
+`guards` reports `ok`, `pending`, `plan-limited`, `unavailable`, `manual` or
+`explain`.
+
 ## Exit codes
 
-- `0` — ready (warnings allowed)
-- `1` — not a Git repository, or likely secrets were found in tracked files
+- `0` — ready (warnings allowed unless strict mode is on)
+- `1` — not a Git repository, likely secrets were found, or a usage error
+- `2` — strict mode and actionable local findings remain
 
 ## Tests
 
@@ -133,11 +197,32 @@ rule change that adds a finding fails as unadjudicated, one that unmasks a
 known false positive fails as a regression, and one that stops reporting a
 true positive fails as a lost detection.
 
+The PowerShell suite also runs the Bash port's JSON output against the same
+fixture and compares findings, checklist and exit code. GitHub Actions runs
+the Bash suite on Ubuntu, macOS and Windows and the PowerShell suite on
+Windows; see `.github/workflows/ci.yml`.
+
+## Release artifacts
+
+```bash
+bash release.sh
+```
+
+This writes `dist/github-project-launch-kit-1.0.0.tar.gz` and `.zip` (when a
+zip tool is available), plus `.sha256` checksums. The archives contain the two
+implementations and this README. Verify an archive by extracting it and running
+`launch-kit.sh --strict --path <fixture>` or
+`launch-kit.ps1 -Strict -Path <fixture>`.
+
 ## Requirements
 
 - `git`
 - `gh` CLI (optional, only for GitHub protections): https://cli.github.com
-- PowerShell 5.1+ / bash 4.1+
+- PowerShell 5.1+ on Windows, or bash 4.1+ on Linux, macOS or Git Bash
+
+Bash and PowerShell are tested locally on Windows (Git Bash and Windows
+PowerShell 5.1). The CI matrix adds Ubuntu and macOS Bash runs; those hosted
+results are unverified until the workflow runs remotely.
 
 ## Related
 
