@@ -24,8 +24,26 @@ if command -v zip >/dev/null 2>&1; then
 elif command -v powershell.exe >/dev/null 2>&1; then
     win_stage=$(cygpath -w "$stage" 2>/dev/null || printf '%s' "$stage")
     win_zip=$(cygpath -w "$dist/$name.zip" 2>/dev/null || printf '%s' "$dist/$name.zip")
-    powershell.exe -NoProfile -Command \
-        "Compress-Archive -Path '$win_stage' -DestinationPath '$win_zip' -Force"
+    ps_script="$dist/.zip.ps1"
+    cat >"$ps_script" <<'PS'
+param([string]$Stage, [string]$Zip, [string]$Prefix)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$root = (Resolve-Path -LiteralPath $Stage).Path.TrimEnd('\', '/')
+$zipFile = [IO.Compression.ZipFile]::Open($Zip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zipFile, $_.FullName, "$Prefix/$rel", [IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally { $zipFile.Dispose() }
+PS
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps_script")" \
+        -Stage "$win_stage" -Zip "$win_zip" -Prefix "$name"
+    rm -f "$ps_script"
+    [ -f "$dist/$name.zip" ] || { echo "release: zip was not created" >&2; exit 1; }
 else
     echo "release: zip unavailable; only the tar.gz was written" >&2
 fi
