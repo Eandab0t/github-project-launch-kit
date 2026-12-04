@@ -1,0 +1,22 @@
+# Adjudicated findings for tests/corpus/repos.txt at the pinned commits.
+#
+# Every row was read against the clone and judged by hand. Re-measure with
+# tests/corpus/run.sh after changing a rule:
+#   - a finding that matches a true-positive row counts as a hit;
+#   - a finding that matches a false-positive row is a regression;
+#   - anything else is unadjudicated and fails, so read it and add a row;
+#   - a true-positive row with no matching finding is a lost detection.
+# `contains` is a substring of the message. False-positive rows deliberately
+# ignore the source line, so the guard survives a rule that reports the same
+# token on a neighbouring line.
+#
+# repo,verdict,kind,source,contains,note
+chrisvfritz/vue-2.0-simple-routing-example,true-positive,manager-mismatch,README.md,yarn is the locked package manager,yarn.lock committed while the README says npm install
+cybertronai/gradient-checkpointing,true-positive,missing-resource,README.md:91,run_all_tests.sh,README tells you to run a script the repo never shipped
+youzan/zan-proxy,true-positive,missing-script,README.md:83,build:cli,README documents yarn build:cli but the scripts were renamed to dev:cli
+youzan/zan-proxy,true-positive,missing-script,README.md:84,build:gui,README documents yarn build:gui but only build:gui:webpack exists
+applikatoni/applikatoni,false-positive,missing-resource,README.md:217,configuration.json,bare filename in prose: a runtime config the operator creates
+eykrehbein/strest,false-positive,missing-resource,README.md:50,.strest.yml,names a file extension rather than a file in the repo
+eykrehbein/strest,false-positive,missing-resource,README.md:50,.strest.yaml,names a file extension rather than a file in the repo
+eykrehbein/strest,false-positive,missing-resource,README.md:694,.strestConfig.yml,line says create a file so the path need not exist yet
+kunalkapadia/express-mongoose-es6-rest-api,false-positive,missing-resource,README.md:173,gulpfile.babel.js,line says delete these files so their absence is expected

@@ -118,6 +118,21 @@ one language fails there. After an intended rule change, regenerate it with
 `UPDATE_PARITY=1 bash tests/run-tests.sh`; the PowerShell suite honours the
 same `UPDATE_PARITY=1` environment variable.
 
+Precision on real repos is measured by a corpus harness, not by the suites:
+
+```sh
+tests/corpus/run.sh              # measure against the adjudicated findings
+tests/corpus/run.sh --list       # print findings, for adjudication
+tests/corpus/run.sh --no-fetch   # use the clone cache only, offline
+```
+
+`tests/corpus/repos.txt` pins 27 abandoned repos by commit; they are cloned
+once into the gitignored `tests/corpus/.cache`. `tests/corpus/expected.csv`
+holds the hand-read verdict for every finding those commits produced, so a
+rule change that adds a finding fails as unadjudicated, one that unmasks a
+known false positive fails as a regression, and one that stops reporting a
+true positive fails as a lost detection.
+
 ## Requirements
 
 - `git`

@@ -1,0 +1,32 @@
+# Corpus for the documentation check: small abandoned repos (2015-2020) whose
+# READMEs were written for machines that no longer exist. Commits are pinned so
+# line numbers and findings stay reproducible.
+#
+# Format: <owner/name> <commit>
+SimonZhangITer/VueDemo_Sell_Eleme 64b35ed8a3a32505ce5fa24b36b8b49d396d91c8
+allanzelener/YAD2K a42c760ef868bc115e596b56863dc25624d2e756
+angular/universal-starter b7368e3e273e82d548f065de4bef10767442f433
+applikatoni/applikatoni e638389f26bf2f72c9275a2ca6085b584ec1ed33
+artberri/sidr ecffa98ea5d579542c1f826639efbf12c1dc69e6
+cbfinn/maml a7f45f1bcd7457fe97b227a21e89b8a82cc5fa49
+chrisvfritz/vue-2.0-simple-routing-example 463d5d0ba8629741671166c1c65b7c352b23b6bf
+cybertronai/gradient-checkpointing 43444e0523495c9f305f2c32d81eeea2328a1b18
+darsain/sly 19c40feb057b110c098e06df9f9bde9f31de96e2
+ded/reqwest 22da21c5de609d5b75ee21eb4484bce42c474973
+demo-apps/go-gin-app a4cfa04a9146109ca88e0ecaba8b53b2af2159d9
+developit/unistore f3a4e99d4c62b27773fa2e520998e55f129f3819
+ethereon/caffe-tensorflow d870c51e8fa3452cb210b378c78be7ba4dcc8cf0
+eykrehbein/strest 75409eda6a247c983fdde4dd524b632ec545975a
+furnishup/blueprint3d cac8b62c1a3839e929334bdc125bf8a74866be9e
+google/enjarify f2db0563aa83885ce6e6acd5b7dc9a8a1a1e1987
+hutuxuhui/jackblog-vue 8fceac011840382d9bca815ed066086f043718f5
+jbt/markdown-editor 58aa8bfe18c5a30af2c6fb08221b00b841688dd9
+kelseyhightower/app 49bd64183a46d1882d3242f560d0f39440f3e5c2
+ktsn/vuex-class b4a5112cdbd74b631c95e493b64a541e0faa7acc
+kunalkapadia/express-mongoose-es6-rest-api 247fedde56e380fae720ce65ff65a7d0b034b3e2
+oblador/react-native-lightbox 8db37fda32bfe2f4537b992550bd8d0c27f7ca57
+superpowers/superpowers-core cf03790c3f75371b96991512201e81522deb5f3c
+taki0112/Tensorflow-Cookbook 580e5fc26e8f24023d1da6d095452fb6d5a121c7
+victorsteven/food-app-server 6c00adf412acdb655965348c8af7ca2a0a0bd185
+what-studio/profiling 824ae554b35909ecbb8aead8853429573e70aeee
+youzan/zan-proxy d35dda17de5f04a0309c7bd17eb62cecc5b6b5d2
