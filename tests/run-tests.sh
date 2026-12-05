@@ -368,19 +368,54 @@ assert_false "self-scan gate: unknown-category error fails" bash "$selfscan_scri
 assert_false "self-scan gate: unreadable report fails" bash "$selfscan_script" "$tmp/empty.json"
 
 # The corpus contract has an offline half: pins, adjudicated rows, and every
-# rule id accounted for, so a rule change cannot add findings silently.
+# rule id accounted for, so a rule change cannot add findings silently. The
+# clone cache adds the scan itself; these offline cases point CORPUS_CACHE at a
+# directory that does not exist so they never wait for it.
 corpus_check="$(cd "$(dirname "$0")" && pwd)/corpus/check.sh"
-assert_true "corpus: pins, rows and rule ids check out" bash "$corpus_check"
+corpus_offline_cache="$tmp/no-such-corpus-cache"
+assert_true "corpus: pins, rows and rule ids check out" \
+    env CORPUS_CACHE="$corpus_offline_cache" bash "$corpus_check"
 cp "$PWD/launch-kit.sh" "$tmp/kit-newkind.sh"
 printf '%s\n' "" "printf 'brand-new-kind|README.md:1|a rule the corpus never saw\n'" >>"$tmp/kit-newkind.sh"
 assert_false "corpus: an unaccounted rule id fails" \
-    env KIT_SH="$tmp/kit-newkind.sh" bash "$corpus_check"
+    env CORPUS_CACHE="$corpus_offline_cache" KIT_SH="$tmp/kit-newkind.sh" bash "$corpus_check"
 grep -v '^[[:space:]]*#' "$PWD/tests/corpus/repos.txt" | sed '/^$/d' | head -n 26 >"$tmp/repos-26.txt"
 assert_false "corpus: a shortened pin list fails" \
-    env CORPUS_REPOS="$tmp/repos-26.txt" bash "$corpus_check"
+    env CORPUS_CACHE="$corpus_offline_cache" CORPUS_REPOS="$tmp/repos-26.txt" bash "$corpus_check"
 grep -v ',manager-mismatch,' "$PWD/tests/corpus/expected.csv" >"$tmp/expected-no-mm.csv"
 assert_false "corpus: a dropped adjudicated rule id fails" \
-    env CORPUS_EXPECTED="$tmp/expected-no-mm.csv" bash "$corpus_check"
+    env CORPUS_CACHE="$corpus_offline_cache" CORPUS_EXPECTED="$tmp/expected-no-mm.csv" bash "$corpus_check"
+
+# With the clones present, the scan joins that contract. No cache (a fresh
+# clone, a CI runner) skips with a printed reason and never fetches.
+corpus_skip_out=$(CORPUS_CACHE="$corpus_offline_cache" bash "$corpus_check" 2>&1)
+corpus_skip_rc=$?
+assert_eq    "corpus: no clone cache skips with exit 0" "0" "$corpus_skip_rc"
+assert_match "corpus: the skip names the missing cache" "$corpus_skip_out" "SKIP cached scan"
+
+corpus_cache="${CORPUS_CACHE:-$PWD/tests/corpus/.cache}"
+corpus_cached=0
+while read -r c_repo c_sha; do
+    [ -n "${c_repo:-}" ] || continue
+    [ -d "$corpus_cache/$c_repo/.git" ] && corpus_cached=$((corpus_cached + 1))
+done < <(grep -v '^[[:space:]]*#' "$PWD/tests/corpus/repos.txt" | sed '/^$/d')
+if [ "$corpus_cached" -eq 27 ]; then
+    CORPUS_CACHE="$corpus_cache" bash "$PWD/tests/corpus/run.sh" --no-fetch >"$tmp/corpus-scan.txt" 2>&1
+    assert_true "corpus: the cached scan matches expected.csv and kinds.txt" \
+        env CORPUS_SCAN="$tmp/corpus-scan.txt" bash "$corpus_check"
+    sed 's/yarn is the locked package manager/yarn lockfile exists/' \
+        "$PWD/tests/corpus/expected.csv" >"$tmp/csv-drift.csv"
+    # This one drives the real path: the scan is re-run against the drifted CSV,
+    # so the report itself carries the discrepancy.
+    assert_false "corpus: a finding expected.csv no longer holds fails" \
+        env CORPUS_CACHE="$corpus_cache" CORPUS_EXPECTED="$tmp/csv-drift.csv" bash "$corpus_check"
+    sed 's/^missing-resource *adjudicated/missing-resource not-on-corpus/' \
+        "$PWD/tests/corpus/kinds.txt" >"$tmp/kinds-drift.txt"
+    assert_false "corpus: a scanned kind declared not-on-corpus fails" \
+        env CORPUS_SCAN="$tmp/corpus-scan.txt" CORPUS_KINDS="$tmp/kinds-drift.txt" bash "$corpus_check"
+else
+    printf 'skip - corpus: cached scan assertions (%s of 27 repos cached)\n' "$corpus_cached"
+fi
 
 json_strict=$(bash "$PWD/launch-kit.sh" --json --strict --path "$strict_bad")
 assert_match "json: strict flag reported" "$json_strict" '"strict": true'

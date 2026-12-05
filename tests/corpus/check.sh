@@ -127,10 +127,100 @@ for kind in $not_on_corpus; do
         complain "'$kind' is both not-on-corpus and adjudicated in expected.csv"
 done
 
-if [ "$f" -gt 0 ]; then
+# --- the cached scan ---------------------------------------------------------
+# With the clone cache present, the offline harness run joins the contract: a
+# rule change that starts or stops producing findings has to show up here. A
+# fresh clone or a CI runner has no cache, so nothing is fetched: the check says
+# so unmistakably and passes, and the offline rules above still ran and can
+# still fail.
+
+cache=${CORPUS_CACHE:-$here/.cache}
+cached=0
+while read -r c_repo c_sha; do
+    [ -n "${c_repo:-}" ] || continue
+    [ -d "$cache/$c_repo/.git" ] && cached=$((cached + 1))
+done < <(printf '%s\n' "$pins")
+
+summary() {
+    printf 'corpus check: %s pinned commits, %s adjudicated rows, %s rule ids accounted for\n' \
+        "$pinned" "$row_count" "$(printf '%s\n' "$declared" | wc -l | tr -d ' ')"
+}
+
+fail_out() {
     printf '\ncorpus check: %s problem(s)\n' "$f" >&2
     exit 1
+}
+
+if [ -n "${CORPUS_SCAN:-}" ]; then
+    if [ ! -f "$CORPUS_SCAN" ]; then
+        complain "CORPUS_SCAN names $CORPUS_SCAN, which does not exist"
+        fail_out
+    fi
+    scan=$(cat "$CORPUS_SCAN")
+elif [ "$cached" -eq 0 ]; then
+    [ "$f" -eq 0 ] || fail_out
+    summary
+    printf 'corpus check: SKIP cached scan -- no clones in %s, so nothing was fetched and no scan ran; run tests/corpus/run.sh once (online) to enable it\n' "$cache"
+    exit 0
+elif [ "$cached" -lt "$pinned" ]; then
+    [ "$f" -eq 0 ] || fail_out
+    summary
+    printf 'corpus check: SKIP cached scan -- only %s of %s pinned repos are in %s, so nothing was fetched and no scan ran; run tests/corpus/run.sh without --no-fetch to finish it\n' "$cached" "$pinned" "$cache"
+    exit 0
+else
+    scan=$(CORPUS_CACHE="$cache" bash "$here/run.sh" --no-fetch 2>&1)
 fi
-printf 'corpus check: %s pinned commits, %s adjudicated rows, %s rule ids accounted for\n' \
-    "$pinned" "$row_count" "$(printf '%s\n' "$declared" | wc -l | tr -d ' ')"
+
+if ! printf '%s\n' "$scan" | grep -q '^kinds:'; then
+    complain "the cached scan printed no 'kinds:' summary (report format changed?)"
+    printf '%s\n' "$scan" | sed 's/^/  scan: /' >&2
+    fail_out
+fi
+kinds_line=$(printf '%s\n' "$scan" | sed -n 's/^kinds:[[:space:]]*//p' | head -n 1)
+observed_kinds=$(printf '%s\n' "$kinds_line" | tr ' ' '\n' | sed '/^$/d' | sort -u)
+
+for kind in $observed_kinds; do
+    hits=$(printf '%s\n' "$kinds_line" | tr ' ' '\n' | grep -cxF "$kind")
+    if printf '%s\n' "$not_on_corpus" | grep -qxF "$kind"; then
+        complain "'$kind' is declared not-on-corpus in kinds.txt, but the cached scan reports $hits finding(s) of it"
+    elif ! printf '%s\n' "$adjudicated" | grep -qxF "$kind"; then
+        complain "'$kind' is reported by the cached scan but is neither adjudicated in expected.csv nor explained in kinds.txt"
+    fi
+done
+for kind in $adjudicated; do
+    printf '%s\n' "$observed_kinds" | grep -qxF "$kind" ||
+        complain "'$kind' is adjudicated in expected.csv, but the cached scan reports no finding of that kind (a rule change stopped it, or the rows are stale)"
+done
+
+section() {  # $1 header text; prints the indented lines under it
+    printf '%s\n' "$scan" | grep -A 50 -F "$1" | sed '1d' | sed '/^[^ ]/d' | sed '/^$/d' | sed 's/^/  /'
+}
+count_of() { printf '%s\n' "$scan" | sed -n "s/^  *$1 *: *\\([0-9]\\{1,\\}\\).*/\\1/p" | head -n 1; }
+
+unadj=$(count_of 'unadjudicated')
+reg=$(count_of 'known false positives')
+lost=$(count_of 'lost detections')
+if [ "${unadj:-0}" -gt 0 ]; then
+    complain "the cached scan reports $unadj finding(s) that expected.csv does not account for:"
+    section 'Unadjudicated findings' >&2
+fi
+if [ "${reg:-0}" -gt 0 ]; then
+    complain "the cached scan reports $reg known false positive(s) as findings again:"
+    section 'Known false positives are back' >&2
+fi
+if [ "${lost:-0}" -gt 0 ]; then
+    complain "the cached scan no longer reports $lost adjudicated true positive(s):"
+    section 'Adjudicated true positives no longer reported' >&2
+fi
+if printf '%s\n' "$scan" | grep -q '^Repos not scanned:'; then
+    complain "the cached scan could not scan every pinned repo:"
+    section 'Repos not scanned' >&2
+fi
+
+[ "$f" -eq 0 ] || fail_out
+summary
+printf 'corpus check: cached scan ran (%s) and matched expected.csv and kinds.txt: %s finding(s) of kind(s) %s\n' \
+    "$(printf '%s\n' "$scan" | sed -n 's/^corpus: //p' | head -n 1)" \
+    "$(printf '%s\n' "$scan" | sed -n 's/^findings: //p' | head -n 1)" \
+    "$(printf '%s\n' "$kinds_line" | tr ' ' '\n' | sed '/^$/d' | sort | uniq -c | awk '{printf "%s%s=%s", (n++ ? " " : ""), $2, $1}')"
 exit 0

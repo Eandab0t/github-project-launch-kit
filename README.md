@@ -205,12 +205,23 @@ rule change that adds a finding fails as unadjudicated, one that unmasks a
 known false positive fails as a regression, and one that stops reporting a
 true positive fails as a lost detection.
 
-That harness needs the clones, so the suites run its offline half instead:
-`tests/corpus/check.sh` enforces the 27 pinned commits, checks that every
-`expected.csv` row names a pinned repo and a verdict, and requires every rule
-id either port can emit to appear in `tests/corpus/kinds.txt` -- adjudicated,
-or recorded as measured absent from this corpus. Adding a rule id without
-saying what the corpus does with it fails the Bash suite on every runner.
+`tests/corpus/check.sh` is the offline half the suites run, and what it checks
+depends on one thing -- whether the clones are there:
+
+- **No cache** (a fresh clone, a GitHub runner): it enforces the 27 pinned
+  commits, that every `expected.csv` row names a pinned repo and a verdict, and
+  that every rule id either port can emit appears in `tests/corpus/kinds.txt`.
+  The scan is skipped with a printed `SKIP cached scan` reason and nothing is
+  fetched.
+- **Cache present**: it also runs `run.sh --no-fetch` and holds the result to
+  the repo's claims -- the observed rule kinds must be exactly the adjudicated
+  ones, every finding must be accounted for by a row, and no kind may be
+  observed that `kinds.txt` calls not-on-corpus. A rule change that starts or
+  stops producing findings on the pinned repos then fails the check instead of
+  passing quietly.
+
+Adding a rule id without saying what the corpus does with it fails the Bash
+suite on every runner.
 
 The PowerShell suite also runs the Bash port's JSON output against the same
 fixture and compares findings, checklist and exit code. GitHub Actions runs

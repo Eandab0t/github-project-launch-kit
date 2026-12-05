@@ -74,6 +74,7 @@ done <"$expected"
 
 fetched=0; cached=0; failed=()
 scanned=0; found=0; tp=0; known_fp=0; unadjudicated=0
+observed_kinds=""  # space-separated, for check.sh to compare with kinds.txt
 new_lines=(); regression_lines=()
 
 while read -r repo sha; do
@@ -114,6 +115,7 @@ while read -r repo sha; do
             continue
         fi
         kind=${hit%%|*}
+        observed_kinds="$observed_kinds $kind"  # one entry per finding, so check.sh can count them
         rest=${hit#*|}
         source=${rest%%|*}
         message=${rest#*|}
@@ -166,6 +168,7 @@ done
 
 echo "corpus: $scanned repos scanned ($fetched fetched, $cached cached)"
 echo "findings: $found"
+printf 'kinds: %s\n' "$(printf '%s' "$observed_kinds" | sed 's/^ //')"
 printf '  true positives       : %s\n' "$tp"
 printf '  known false positives: %s\n' "$known_fp"
 printf '  unadjudicated        : %s\n' "$unadjudicated"
