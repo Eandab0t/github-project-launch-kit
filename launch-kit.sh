@@ -352,6 +352,22 @@ doc_tracked_mode() {  # $1 path; prints the git mode recorded for that exact pat
     return 1
 }
 
+doc_advisory_path() {  # $1 token; credential stores the secrets check warns about
+    # Naming these in a README is advice ("never commit .npmrc"), not a promise
+    # that the project ships them, so they are not documentation references.
+    # File *types* such as *.pem are deliberately absent: a documented
+    # "certs/site.pem" is a real file reference and must still be checked.
+    local lower
+    lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    case $lower in
+        .npmrc|.pypirc|.netrc|.git-credentials|id_rsa|id_ed25519) return 0 ;;
+        .env|.env.*) return 0 ;;
+        .aws/credentials|*/.aws/credentials) return 0 ;;
+        .docker/config.json|*/.docker/config.json) return 0 ;;
+    esac
+    return 1
+}
+
 doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
     local root=$1 doc=$2 docdir base ln tok ctx t rel actual trimmed had_nc=0 first=0 case_fix=0 direct=0
     [ -f "$doc" ] || return 0
@@ -363,6 +379,7 @@ doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
     while IFS=$'\t' read -r ln tok ctx; do
         t=$(doc_token "$tok" "$ctx")
         [ -n "$t" ] || continue
+        doc_advisory_path "$t" && continue
         first=1
         doc_seen "$t" || first=0
         rel=""; actual=""; case_fix=0

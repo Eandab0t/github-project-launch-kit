@@ -381,6 +381,22 @@ interp_out=$(doc_drift "$case_repo" "$case_repo/README.md")
 assert_no_match "doc: exact case accepted" "$interp_out" "case-mismatch"
 assert_no_match "doc: interpreter invocation accepted" "$interp_out" "executable-bit"
 
+# Advisory credential names are warnings the kit gives, not files it promises:
+# the self-scan reported .docker/config.json out of its own README. A genuinely
+# missing documented file -- and a missing file *type* such as a .pem -- must
+# still be reported, so the fix is in how references are recognised.
+advice_repo="$tmp/advice"
+mkdir -p "$advice_repo/docs" "$advice_repo/certs"
+printf '# A\n\nNever commit `.docker/config.json`, `.npmrc` or `.netrc`.\n\nSee `docs/guide.md`, `docs/missing.md` and `certs/site.pem`.\n' >"$advice_repo/README.md"
+printf 'g\n' >"$advice_repo/docs/guide.md"
+advice_out=$(doc_drift "$advice_repo" "$advice_repo/README.md")
+assert_no_match "doc: advisory credential name is not a missing file" \
+    "$advice_out" "does not exist: .docker/config.json"
+assert_match "doc: missing documented file still reported" \
+    "$advice_out" "does not exist: docs/missing.md"
+assert_match "doc: missing documented .pem still reported" \
+    "$advice_out" "does not exist: certs/site.pem"
+
 sensitive_repo="$tmp/sensitive"
 mkdir -p "$sensitive_repo"
 printf '# S\n' >"$sensitive_repo/README.md"

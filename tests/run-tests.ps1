@@ -359,6 +359,19 @@ try {
     Assert "doc: exact case accepted" (@($interpOut | Where-Object { $_.Kind -eq 'case-mismatch' }).Count -eq 0)
     Assert "doc: interpreter invocation accepted" (@($interpOut | Where-Object { $_.Kind -eq 'executable-bit' }).Count -eq 0)
 
+    # Advisory credential names are warnings the kit gives, not files it
+    # promises. A missing documented file -- including a missing .pem -- must
+    # still be reported.
+    $adviceRepo = Join-Path $tmp "advice"
+    New-Item -ItemType Directory (Join-Path $adviceRepo "docs") -Force | Out-Null
+    New-Item -ItemType Directory (Join-Path $adviceRepo "certs") -Force | Out-Null
+    Set-Content (Join-Path $adviceRepo "README.md") @("# A", "", "Never commit ``.docker/config.json``, ``.npmrc`` or ``.netrc``.", "", "See ``docs/guide.md``, ``docs/missing.md`` and ``certs/site.pem``.")
+    Set-Content (Join-Path $adviceRepo "docs/guide.md") "g"
+    $adviceOut = @(Get-DocDrift $adviceRepo (Get-ProjectFiles $adviceRepo))
+    Assert "doc: advisory credential name is not a missing file" (@($adviceOut | Where-Object { $_.Message -like '*does not exist: .docker/config.json' }).Count -eq 0)
+    Assert "doc: missing documented file still reported" (@($adviceOut | Where-Object { $_.Message -like '*does not exist: docs/missing.md' }).Count -eq 1)
+    Assert "doc: missing documented .pem still reported" (@($adviceOut | Where-Object { $_.Message -like '*does not exist: certs/site.pem' }).Count -eq 1)
+
     $sensitiveRepo = Join-Path $tmp "sensitive"
     New-Item -ItemType Directory $sensitiveRepo | Out-Null
     Set-Content (Join-Path $sensitiveRepo "README.md") "# S"

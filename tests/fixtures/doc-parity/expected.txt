@@ -5,3 +5,4 @@ multi-lock :: multi-lockfile|lockfiles|more than one Node lockfile is present: n
 runtime-engine :: version-mismatch|README.md|documentation requires Node.js 14, but package.json engines pins >=18
 runtime-nvmrc :: version-mismatch|README.md|documentation requires Node.js 18, but .nvmrc pins 16
 runtime-python :: version-mismatch|README.md|documentation requires Python 3.8, but pyproject.toml requires-python pins >=3.11
+advisory :: missing-resource|README.md:6|documentation references a file that does not exist: docs/missing.md

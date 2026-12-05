@@ -263,6 +263,19 @@ function Get-RelPath([string]$Base, [string]$Full) {
         return $t
     }
 
+    function Test-DocAdvisoryPath([string]$Token) {
+        # Credential stores the secrets check warns about: naming them in a
+        # README is advice, not a promise that the project ships them. File
+        # types such as *.pem are absent on purpose -- a documented
+        # "certs/site.pem" is a real reference and must still be checked.
+        $t = $Token.ToLowerInvariant()
+        if ($t -in @('.npmrc', '.pypirc', '.netrc', '.git-credentials', 'id_rsa', 'id_ed25519')) { return $true }
+        if ($t -eq '.env' -or $t.StartsWith('.env.')) { return $true }
+        if ($t -match '(^|/)\.aws/credentials$') { return $true }
+        if ($t -match '(^|/)\.docker/config\.json$') { return $true }
+        return $false
+    }
+
     function Find-DocMissing([string]$Root, [string]$DocPath, [string]$Text) {
         $docDir = Split-Path -Parent $DocPath
         $docRel = Get-RelPath $Root $DocPath
@@ -291,6 +304,7 @@ function Get-RelPath([string]$Base, [string]$Full) {
         foreach ($c in (Get-DocCandidates $Text)) {
             $t = Get-DocPathToken $c.Token $c.Text
             if (-not $t) { continue }
+            if (Test-DocAdvisoryPath $t) { continue }
             $first = -not $seen.ContainsKey($t)
             $seen[$t] = $true
             $rel = ""

@@ -46,7 +46,7 @@ the default. `--strict` and `--json` are independent and can be combined.
 |---|---|
 | Repository | Is the folder a Git repository? |
 | Project files | README, LICENSE (or COPYING), .gitignore, project metadata (package.json, pyproject.toml, go.mod, Cargo.toml, *.csproj, ...) |
-| Documentation | README references to files that do not exist, exist only in the working tree (not tracked by git), or differ in capitalization from the tracked path; documented npm scripts, package managers or runtimes that contradict the manifest; directly invoked `.sh` scripts without Git's executable bit |
+| Documentation | README references to files that do not exist, exist only in the working tree (not tracked by git), or differ in capitalization from the tracked path; documented npm scripts, package managers or runtimes that contradict the manifest; directly invoked `.sh` scripts without Git's executable bit. Credential stores the secrets check already warns about (`.npmrc`, `.netrc`, `.aws/credentials`, `.docker/config.json`) are read as advice, not as references to files the project should ship |
 | Secrets & personal paths | Private key blocks, AWS keys, GitHub/Slack/OpenAI/Google/Stripe/npm tokens, credential-style assignments, exposed `.env`, untracked-and-unignored sensitive files (`.env.local`, keys, `.p12`/`.pfx`, `.npmrc`, `.netrc`, `.git-credentials`, `.aws/credentials`, `.docker/config.json`), personal absolute paths (`C:\Users\...`, `E:\...`, `/home/...`, `/Users/...`) |
 | GitHub protections | Branch rules, Dependabot alerts, secret push protection — via the `gh` CLI |
 | Launch checklist | Printed every run; written to `LAUNCH-CHECKLIST.md` with `-Apply` |
