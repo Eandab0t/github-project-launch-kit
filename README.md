@@ -174,7 +174,9 @@ bash tests/run-tests.sh
 ```
 
 Hand-rolled asserts over temp-dir fixtures — no test framework, no
-dependencies, mirroring the zero-dependency style of `..\gh-guard`.
+dependencies, mirroring the zero-dependency style of `..\gh-guard`. The GitHub
+guard path runs against a stand-in `gh` that records its arguments, so neither
+suite needs network access or a `gh` login, and no test can touch a real repo.
 
 Both suites also run `tests/fixtures/doc-parity/` against one shared golden
 file, `tests/fixtures/doc-parity/expected.txt`, so a rule that drifts in only

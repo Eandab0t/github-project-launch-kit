@@ -361,5 +361,147 @@ printf '.env*\n' >"$sensitive_repo/.gitignore"
 git -C "$sensitive_repo" add .gitignore >/dev/null 2>&1
 assert_eq "secrets: ignored local file not warned" "" "$(find_local_sensitive "$sensitive_repo")"
 
+# --- 17. GitHub guards through a fake gh -----------------------------------------
+# The only code that can change a user's repo settings. A stand-in gh on PATH
+# records every call and any --input body, then answers from GH_FAKE_* knobs, so
+# nothing here reaches GitHub and the payloads can be compared byte for byte.
+# The canonical payloads below are gh-guard's: change them only when gh-guard
+# changes, not when this tool does.
+gh_guard_branch='{"name":"protect-default-branch","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
+gh_guard_secret='{"security_and_analysis":{"secret_scanning_push_protection":{"status":"enabled"}}}'
+
+fakebin="$tmp/fakebin"
+mkdir -p "$fakebin" "$tmp/emptybin"
+cat >"$fakebin/gh" <<'FAKE_GH'
+#!/usr/bin/env bash
+# Test stand-in for the gh CLI: records argv plus any --input body, then answers
+# from GH_FAKE_* knobs. Never contacts GitHub.
+set -u
+printf '%s\n' "$*" >>"$GH_FAKE_LOG"
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--input" ] && [ -f "$a" ]; then
+        printf 'BODY %s\n' "$(cat "$a")" >>"$GH_FAKE_LOG"
+    fi
+    prev=$a
+done
+url=""; method=""; prev=""
+for a in "$@"; do
+    [ "$prev" = "-X" ] && method=$a
+    case $a in repos/*) url=$a ;; esac
+    prev=$a
+done
+case $url in
+    */rulesets)
+        [ "$method" = POST ] && { [ "${GH_FAKE_POST:-ok}" = ok ] && exit 0; exit 1; }
+        [ "${GH_FAKE_RULESETS_ERR:-0}" = 1 ] && exit 1
+        printf '%s\n' "${GH_FAKE_RULESETS:-}"
+        exit 0 ;;
+    */vulnerability-alerts)
+        [ "$method" = PUT ] && { [ "${GH_FAKE_DEP_PUT:-ok}" = ok ] && exit 0; exit 1; }
+        [ "${GH_FAKE_DEP:-0}" = 1 ] && exit 0
+        exit 1 ;;
+    repos/*)
+        if [ "$method" = PATCH ]; then
+            [ "${GH_FAKE_PATCH:-enabled}" = enabled ] && { printf 'enabled\n'; exit 0; }
+            printf 'disabled\n'
+            exit 0
+        fi
+        printf '%s\n' "${GH_FAKE_STATUS:-disabled}"
+        exit 0 ;;
+esac
+exit 0
+FAKE_GH
+chmod +x "$fakebin/gh"
+
+# Only the fake gh is on PATH for these tests, so a real CLI can never fire.
+guard_bin="$fakebin:/usr/bin:/bin"
+guard_log="$tmp/guard-calls"
+gh_fake_reset() {
+    export GH_FAKE_RULESETS="" GH_FAKE_RULESETS_ERR=0 GH_FAKE_DEP=0 \
+           GH_FAKE_POST=ok GH_FAKE_DEP_PUT=ok GH_FAKE_PATCH=enabled GH_FAKE_STATUS=disabled
+}
+guard_run() {  # $1=slug $2=apply(0/1); leaves the states in GUARD_*
+    : >"$guard_log"
+    local save_path=$PATH save_apply=$APPLY
+    PATH=$guard_bin; APPLY=$2
+    export GH_FAKE_LOG="$guard_log"
+    check_guards "$1"
+    PATH=$save_path; APPLY=$save_apply
+}
+guard_calls()  { awk '!/^BODY/ { n++ } END { print n + 0 }' "$guard_log"; }
+guard_bodies() { awk '/^BODY/  { n++ } END { print n + 0 }' "$guard_log"; }
+guard_body()   { awk -v n="$1" '/^BODY / { i++; if (i == n) { sub(/^BODY /, ""); print } }' "$guard_log"; }
+
+guard_save_path=$PATH; guard_save_apply=$APPLY
+
+# Dry run: read-only queries only, even when everything is already enabled.
+gh_fake_reset
+export GH_FAKE_RULESETS="protect-default-branch" GH_FAKE_DEP=1 GH_FAKE_STATUS=enabled
+guard_run "owner/repo" 0
+assert_eq "guards(dry): enabled ruleset reported"       "ok" "$GUARD_BRANCH"
+assert_eq "guards(dry): enabled dependabot reported"    "ok" "$GUARD_DEP"
+assert_eq "guards(dry): enabled secret push reported"   "ok" "$GUARD_SECRET"
+assert_eq "guards(dry): three calls and no payloads"    "3 0" "$(guard_calls) $(guard_bodies)"
+assert_no_match "guards(dry): no mutating call"        "$(cat "$guard_log")" " -X "
+
+gh_fake_reset
+guard_run "owner/repo" 0
+assert_eq "guards(dry): missing ruleset is pending"     "pending" "$GUARD_BRANCH"
+assert_eq "guards(dry): off dependabot is pending"      "pending" "$GUARD_DEP"
+assert_eq "guards(dry): off secret push is pending"     "pending" "$GUARD_SECRET"
+
+gh_fake_reset
+export GH_FAKE_RULESETS_ERR=1
+guard_run "owner/repo" 0
+assert_eq "guards(dry): unreachable repo falls back to explain"  "explain" "$GUARD_BRANCH"
+assert_eq "guards(dry): one query when the repo is unreachable" "1" "$(guard_calls)"
+
+# Apply: the exact payloads gh-guard sends, and only three calls.
+gh_fake_reset
+guard_run "owner/repo" 1
+assert_eq "guards(apply): ruleset enabled"              "ok" "$GUARD_BRANCH"
+assert_eq "guards(apply): dependabot enabled"           "ok" "$GUARD_DEP"
+assert_eq "guards(apply): secret push enabled"          "ok" "$GUARD_SECRET"
+assert_eq "guards(apply): payload equals the gh-guard ruleset" \
+    "$gh_guard_branch" "$(guard_body 1)"
+assert_eq "guards(apply): payload equals the gh-guard secret body" \
+    "$gh_guard_secret" "$(guard_body 2)"
+assert_eq "guards(apply): ruleset constant is the canonical one" "$gh_guard_branch" "$BRANCH_JSON"
+assert_eq "guards(apply): secret constant is the canonical one"  "$gh_guard_secret" "$SECRET_JSON"
+assert_match "guards(apply): posts to the rulesets endpoint" "$(cat "$guard_log")" "POST repos/owner/repo/rulesets"
+assert_match "guards(apply): puts vulnerability alerts"     "$(cat "$guard_log")" "PUT repos/owner/repo/vulnerability-alerts"
+assert_match "guards(apply): patches the repo for secret push" "$(cat "$guard_log")" "PATCH repos/owner/repo --input"
+
+# Apply on a hardened repo: the existing ruleset is reused, never re-posted.
+gh_fake_reset
+export GH_FAKE_RULESETS="protect-default-branch" GH_FAKE_DEP=1 GH_FAKE_STATUS=enabled
+guard_run "owner/repo" 1
+assert_eq "guards(apply): existing ruleset is kept"     "ok" "$GUARD_BRANCH"
+assert_no_match "guards(apply): existing ruleset not re-posted" "$(cat "$guard_log")" "POST"
+assert_eq "guards(apply): one query, one put, one patch"    "3 1" "$(guard_calls) $(guard_bodies)"
+assert_eq "guards(apply): only the secret payload is sent" "$gh_guard_secret" "$(guard_body 1)"
+
+# Apply where GitHub refuses: the states must say so instead of claiming success.
+gh_fake_reset
+export GH_FAKE_POST=fail GH_FAKE_DEP_PUT=fail GH_FAKE_PATCH=disabled
+guard_run "owner/repo" 1
+assert_eq "guards(apply): refused ruleset is plan-limited" "plan-limited" "$GUARD_BRANCH"
+assert_eq "guards(apply): refused dependabot is unavailable" "unavailable" "$GUARD_DEP"
+assert_eq "guards(apply): refused secret push is manual"    "manual" "$GUARD_SECRET"
+
+# No slug, and no gh at all: nothing is queried or changed.
+gh_fake_reset
+guard_run "" 1
+assert_eq "guards: no GitHub remote stays explain"      "explain" "$GUARD_BRANCH"
+assert_eq "guards: no calls without a remote"           "0" "$(guard_calls)"
+: >"$guard_log"
+APPLY=1 PATH="$tmp/emptybin" check_guards "owner/repo"
+assert_eq "guards: missing gh stays explain"            "explain" "$GUARD_BRANCH"
+assert_eq "guards: missing gh makes no call"            "0" "$(guard_calls)"
+
+PATH=$guard_save_path; APPLY=$guard_save_apply
+unset GH_FAKE_LOG GH_FAKE_RULESETS GH_FAKE_RULESETS_ERR GH_FAKE_DEP GH_FAKE_POST GH_FAKE_DEP_PUT GH_FAKE_PATCH GH_FAKE_STATUS
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"

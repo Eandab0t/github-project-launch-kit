@@ -384,6 +384,143 @@ try {
         Assert "json parity: checklist matches Bash" ((@($bashJson.checklist) -join "`n") -eq (@($psJson.checklist) -join "`n"))
         Assert "json parity: exit code matches Bash" ($bashJson.exitCode -eq $psJson.exitCode)
     }
+    # --- 18. GitHub guards through a stand-in gh -------------------------------
+    # The only code that can change a user's repo settings. `gh` is shadowed by a
+    # function, so no call can reach the real CLI; it records argv and any --input
+    # body, then answers from $global:ghFake. The canonical payloads below are
+    # gh-guard's: change them only when gh-guard changes, not when this tool does.
+    $canonGuardBranch = '{"name":"protect-default-branch","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
+    $canonGuardSecret = '{"security_and_analysis":{"secret_scanning_push_protection":{"status":"enabled"}}}'
+    Assert "guards: payload is the canonical gh-guard ruleset" ($script:BranchJson -eq $canonGuardBranch)
+    Assert "guards: secret payload is the canonical gh-guard body" ($script:SecretJson -eq $canonGuardSecret)
+
+    $script:ghLogPath = Join-Path $tmp "gh-calls.txt"
+    function global:gh {
+        param([Parameter(ValueFromRemainingArguments = $true)][string[]]$GhArgs)
+        Add-Content -LiteralPath $script:ghLogPath -Value ($GhArgs -join " ")
+        $url = ""; $method = ""; $i = 0
+        while ($i -lt $GhArgs.Count) {
+            $a = $GhArgs[$i]
+            if ($a -eq "--input" -and ($i + 1) -lt $GhArgs.Count) {
+                $body = (Get-Content -LiteralPath $GhArgs[$i + 1] -Raw).TrimEnd()
+                Add-Content -LiteralPath $script:ghLogPath -Value ("BODY " + $body)
+            }
+            if ($a -eq "-X" -and ($i + 1) -lt $GhArgs.Count) { $method = $GhArgs[$i + 1] }
+            if ($a -like "repos/*") { $url = $a }
+            $i++
+        }
+        $global:LASTEXITCODE = 0
+        if ($url -like "*/rulesets") {
+            if ($method -eq "POST") { if (-not $global:ghFake.Post) { $global:LASTEXITCODE = 1 }; return }
+            if ($global:ghFake.RulesetsErr) { $global:LASTEXITCODE = 1; return }
+            if ($global:ghFake.Rulesets) { $global:ghFake.Rulesets -split "`n" }
+            return
+        }
+        if ($url -like "*/vulnerability-alerts") {
+            if ($method -eq "PUT") { if (-not $global:ghFake.DepPut) { $global:LASTEXITCODE = 1 }; return }
+            if (-not $global:ghFake.Dep) { $global:LASTEXITCODE = 1 }
+            return
+        }
+        if ($method -eq "PATCH") {
+            # The script parses the JSON reply itself (no --jq on this call).
+            $state = if ($global:ghFake.Patch -eq "enabled") { "enabled" } else { "disabled" }
+            '{"security_and_analysis":{"secret_scanning_push_protection":{"status":"' + $state + '"}}}'
+            return
+        }
+        $global:ghFake.Status
+    }
+    function Reset-GhFake {
+        Remove-Item -LiteralPath $script:ghLogPath -ErrorAction SilentlyContinue
+        $global:ghFake = @{ Rulesets = ""; RulesetsErr = $false; Dep = $false; DepPut = $true; Post = $true; Patch = "enabled"; Status = "disabled" }
+    }
+    function Get-GhCalls {
+        if (-not (Test-Path -LiteralPath $script:ghLogPath)) { return @() }
+        return @(Get-Content -LiteralPath $script:ghLogPath | Where-Object { $_ -notlike "BODY *" })
+    }
+    function Get-GhBodies {
+        if (-not (Test-Path -LiteralPath $script:ghLogPath)) { return @() }
+        return @(Get-Content -LiteralPath $script:ghLogPath | Where-Object { $_ -like "BODY *" } | ForEach-Object { $_.Substring(5) })
+    }
+
+    Assert "guards: the stand-in gh shadows the real CLI" ((Get-Command gh -ErrorAction SilentlyContinue).CommandType -eq "Function")
+
+    # Dry run: read-only queries only, even when everything is already enabled.
+    Reset-GhFake
+    $global:ghFake.Rulesets = "protect-default-branch"; $global:ghFake.Dep = $true; $global:ghFake.Status = "enabled"
+    $g = Invoke-GuardChecks "owner/repo" $false
+    Assert "guards(dry): enabled ruleset reported"    ($g["Branch"] -eq "ok")
+    Assert "guards(dry): enabled dependabot reported" ($g["Dependabot"] -eq "ok")
+    Assert "guards(dry): enabled secret push reported" ($g["SecretPush"] -eq "ok")
+    Assert "guards(dry): three read-only calls"       ((Get-GhCalls).Count -eq 3)
+    Assert "guards(dry): no mutating call"            (@(Get-GhCalls | Where-Object { $_ -like "*-X*" }).Count -eq 0)
+    Assert "guards(dry): no payload written"          ((Get-GhBodies).Count -eq 0)
+
+    Reset-GhFake
+    $g = Invoke-GuardChecks "owner/repo" $false
+    Assert "guards(dry): missing ruleset is pending" ($g["Branch"] -eq "pending")
+    Assert "guards(dry): off dependabot is pending"  ($g["Dependabot"] -eq "pending")
+    Assert "guards(dry): off secret push is pending" ($g["SecretPush"] -eq "pending")
+
+    Reset-GhFake
+    $global:ghFake.RulesetsErr = $true
+    $g = Invoke-GuardChecks "owner/repo" $false
+    Assert "guards(dry): unreachable repo falls back to explain"  ($g["Branch"] -eq "explain")
+    Assert "guards(dry): one query when the repo is unreachable" ((Get-GhCalls).Count -eq 1)
+
+    # Apply: the exact payloads gh-guard sends, and only the expected calls.
+    # Main() writes these payload files before the guards run; mirror that here.
+    $script:fRuleset = Join-Path $tmp "guard-ruleset.json"
+    $script:fSecret  = Join-Path $tmp "guard-secret.json"
+    [IO.File]::WriteAllText($script:fRuleset, $script:BranchJson, $script:Utf8)
+    [IO.File]::WriteAllText($script:fSecret,  $script:SecretJson,  $script:Utf8)
+    Reset-GhFake
+    $g = Invoke-GuardChecks "owner/repo" $true
+    Assert "guards(apply): ruleset enabled"     ($g["Branch"] -eq "ok")
+    Assert "guards(apply): dependabot enabled"  ($g["Dependabot"] -eq "ok")
+    Assert "guards(apply): secret push enabled" ($g["SecretPush"] -eq "ok")
+    $bodies = @(Get-GhBodies)
+    $calls = @(Get-GhCalls)
+    Assert "guards(apply): payload is the gh-guard ruleset"     ($bodies.Count -ge 1 -and $bodies[0] -eq $canonGuardBranch)
+    Assert "guards(apply): payload is the gh-guard secret body" ($bodies.Count -ge 2 -and $bodies[1] -eq $canonGuardSecret)
+    Assert "guards(apply): posts to the rulesets endpoint"      (@($calls | Where-Object { $_ -like "*-X POST repos/owner/repo/rulesets --input *" }).Count -eq 1)
+    Assert "guards(apply): puts vulnerability alerts"           (@($calls | Where-Object { $_ -like "*-X PUT repos/owner/repo/vulnerability-alerts*" }).Count -eq 1)
+    Assert "guards(apply): patches the repo for secret push"    (@($calls | Where-Object { $_ -like "*-X PATCH repos/owner/repo --input *" }).Count -eq 1)
+
+    # Apply on a hardened repo: the existing ruleset is reused, never re-posted.
+    Reset-GhFake
+    $global:ghFake.Rulesets = "protect-default-branch"; $global:ghFake.Dep = $true; $global:ghFake.Status = "enabled"
+    $g = Invoke-GuardChecks "owner/repo" $true
+    Assert "guards(apply): existing ruleset is kept" ($g["Branch"] -eq "ok")
+    Assert "guards(apply): existing ruleset not re-posted" (@(Get-GhCalls | Where-Object { $_ -like "*POST*" }).Count -eq 0)
+    Assert "guards(apply): three calls when the ruleset exists" ((Get-GhCalls).Count -eq 3)
+    $bodies = @(Get-GhBodies)
+    Assert "guards(apply): only the secret payload is sent" ($bodies.Count -eq 1 -and $bodies[0] -eq $canonGuardSecret)
+
+    # Apply where GitHub refuses: the states must say so instead of claiming success.
+    Reset-GhFake
+    $global:ghFake.Post = $false; $global:ghFake.DepPut = $false; $global:ghFake.Patch = "disabled"
+    $g = Invoke-GuardChecks "owner/repo" $true
+    Assert "guards(apply): refused ruleset is plan-limited"   ($g["Branch"] -eq "plan-limited")
+    Assert "guards(apply): refused dependabot is unavailable" ($g["Dependabot"] -eq "unavailable")
+    Assert "guards(apply): refused secret push is manual"     ($g["SecretPush"] -eq "manual")
+
+    # No slug, and no gh at all: nothing is queried or changed.
+    Reset-GhFake
+    $g = Invoke-GuardChecks "" $true
+    Assert "guards: no GitHub remote stays explain" ($g["Branch"] -eq "explain")
+    Assert "guards: no calls without a remote"      ((Get-GhCalls).Count -eq 0)
+
+    Reset-GhFake
+    Remove-Item -LiteralPath Function:\gh
+    $emptyBin = Join-Path $tmp "emptybin"
+    New-Item -ItemType Directory $emptyBin -Force | Out-Null
+    $savedPath = $env:PATH
+    $env:PATH = $emptyBin
+    $g = Invoke-GuardChecks "owner/repo" $true
+    $env:PATH = $savedPath
+    Assert "guards: missing gh stays explain" ($g["Branch"] -eq "explain")
+    Assert "guards: missing gh makes no call" ((Get-GhCalls).Count -eq 0)
+    $global:LASTEXITCODE = 0
 }
 finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
