@@ -539,5 +539,12 @@ assert_eq "guards: missing gh makes no call"            "0" "$(guard_calls)"
 PATH=$guard_save_path; APPLY=$guard_save_apply
 unset GH_FAKE_LOG GH_FAKE_RULESETS GH_FAKE_RULESETS_ERR GH_FAKE_DEP GH_FAKE_POST GH_FAKE_DEP_PUT GH_FAKE_PATCH GH_FAKE_STATUS
 
+# --- 18. the shipped script stays within bash 3.2 ---------------------------------
+# The README promises stock macOS (bash 3.2), where a bash-4-only construct is a
+# hard crash. This greps the script itself so a later edit cannot slip one in.
+kit_src=$PWD/launch-kit.sh
+bash4_hits=$(grep -nE 'declare -A|local -A|declare -n |local -n |mapfile|readarray|\[\[ -v |&>>|\|&|coproc|\$\{[^}]*,,|\$\{[^}]*\^\^' "$kit_src" || true)
+assert_eq "portability: no bash 4 declarations or expansions" "" "$bash4_hits"
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"

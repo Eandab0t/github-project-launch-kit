@@ -22,7 +22,7 @@
 # Dry-run by default. Never deletes files, never force-pushes, never touches
 # remotes, never publishes anything. Guard payloads mirror gh-guard exactly.
 # Requires: git. Optional: gh CLI (only used for the GitHub guards).
-# bash 4.1+ recommended (case-insensitive matching of some secret patterns).
+# Requires bash 3.2+ (the version stock macOS ships); nothing here needs bash 4.
 
 set -u
 
@@ -215,7 +215,18 @@ convert_to_slug() {
 VERSION_CLAIM_RE='(requires?|needs?|minimum( of)?|at least|must (use|run|have))[[:space:]]+(a[[:space:]]+)?(node(\.js)?|python)[[:space:]]*(version[[:space:]]*(is|of)?[[:space:]]*)?(>=|v)?[[:space:]]*[0-9]{1,3}(\.[0-9]+){0,2}'
 NPM_BUILTINS=' install i add remove rm uninstall update upgrade global link unlink publish pack init create exec dlx ci audit config cache why outdated run test start stop restart version help '
 
-declare -A DOC_SEEN=()
+# Indexed array, not an associative one: stock macOS bash is 3.2.
+DOC_SEEN=()
+
+doc_seen() {  # $1 target; records it, returns 1 when it was already recorded
+    local i=0
+    while [ "$i" -lt "${#DOC_SEEN[@]}" ]; do
+        [ "${DOC_SEEN[$i]}" = "$1" ] && return 1
+        i=$((i + 1))
+    done
+    DOC_SEEN[${#DOC_SEEN[@]}]=$1
+    return 0
+}
 
 doc_commands() {  # $1 readme; prints "line<TAB>token<TAB>context"
     [ -f "$1" ] || return 0
@@ -274,7 +285,11 @@ doc_token() {  # $1 token, $2 line; prints the path token or nothing
 }
 
 
-declare -A DOC_TRACKED=() DOC_TRACKED_LOWER=() DOC_TRACKED_MODE=()
+# Parallel indexed arrays (path, git mode) in git listing order, because
+# associative arrays need bash 4. Lookups are linear; a README references far
+# fewer paths than a repo tracks.
+DOC_TRACKED=()
+DOC_TRACKED_MODE=()
 DOC_TRACKED_ROOT=""
 DOC_TRACKED_STATE=0  # 0 unset, 1 loaded, 2 unavailable (no git or not a repo)
 
@@ -284,7 +299,7 @@ doc_tracked() {  # $1 root; true when the git file list is available
         return
     fi
     DOC_TRACKED_ROOT=$1
-    DOC_TRACKED=(); DOC_TRACKED_LOWER=(); DOC_TRACKED_MODE=()
+    DOC_TRACKED=(); DOC_TRACKED_MODE=()
     DOC_TRACKED_STATE=2
     if command -v git >/dev/null 2>&1 && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         local entry meta path mode
@@ -293,15 +308,47 @@ doc_tracked() {  # $1 root; true when the git file list is available
             path=${entry#*$'\t'}
             [ -n "$path" ] || continue
             mode=${meta%% *}
-            DOC_TRACKED["$path"]=1
-            DOC_TRACKED_MODE["$path"]=$mode
-            DOC_TRACKED_LOWER["${path,,}"]="$path"
+            DOC_TRACKED[${#DOC_TRACKED[@]}]=$path
+            DOC_TRACKED_MODE[${#DOC_TRACKED_MODE[@]}]=$mode
         done < <(git -C "$1" ls-files -s -z 2>/dev/null)
         DOC_TRACKED_STATE=1
     fi
     [ "$DOC_TRACKED_STATE" -eq 1 ]
 }
 
+doc_tracked_has() {  # $1 path; true when git tracks exactly that path
+    local i=0
+    while [ "$i" -lt "${#DOC_TRACKED[@]}" ]; do
+        [ "${DOC_TRACKED[$i]}" = "$1" ] && return 0
+        i=$((i + 1))
+    done
+    return 1
+}
+
+doc_tracked_actual() {  # $1 documented path; prints the tracked path, matched case-insensitively
+    local i=0
+    while [ "$i" -lt "${#DOC_TRACKED[@]}" ]; do
+        # doc_missing sets nocasematch, so this quoted compare ignores case.
+        if [[ ${DOC_TRACKED[$i]} == "$1" ]]; then
+            printf '%s' "${DOC_TRACKED[$i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+doc_tracked_mode() {  # $1 path; prints the git mode recorded for that exact path
+    local i=0
+    while [ "$i" -lt "${#DOC_TRACKED[@]}" ]; do
+        if [ "${DOC_TRACKED[$i]}" = "$1" ]; then
+            printf '%s' "${DOC_TRACKED_MODE[$i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
 
 doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
     local root=$1 doc=$2 docdir base ln tok ctx t rel actual trimmed had_nc=0 first=0 case_fix=0 direct=0
@@ -315,8 +362,7 @@ doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
         t=$(doc_token "$tok" "$ctx")
         [ -n "$t" ] || continue
         first=1
-        [ -n "${DOC_SEEN[$t]:-}" ] && first=0
-        DOC_SEEN[$t]=1
+        doc_seen "$t" || first=0
         rel=""; actual=""; case_fix=0
         if [ -e "$root/$t" ]; then
             rel=$t
@@ -325,16 +371,16 @@ doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
             rel=${rel#/}
             if [ -n "$rel" ]; then rel="$rel/$t"; else rel=$t; fi
         elif doc_tracked "$root"; then
-            actual=${DOC_TRACKED_LOWER["${t,,}"]:-}
+            actual=$(doc_tracked_actual "$t")
             if [ -n "$actual" ]; then rel=$actual; case_fix=1; fi
         fi
         while [ "${rel#./}" != "$rel" ]; do rel=${rel#./}; done
         if doc_tracked "$root" && [ -n "$rel" ]; then
-            actual=${DOC_TRACKED_LOWER["${rel,,}"]:-}
-            if [ "$case_fix" -eq 1 ] || { [ -z "${DOC_TRACKED[$rel]:-}" ] && [ -n "$actual" ]; }; then
+            actual=$(doc_tracked_actual "$rel")
+            if [ "$case_fix" -eq 1 ] || { ! doc_tracked_has "$rel" && [ -n "$actual" ]; }; then
                 [ "$first" -eq 1 ] && printf 'case-mismatch|%s:%s|documented path %s differs in case from tracked path %s\n' "$base" "$ln" "$t" "$actual"
                 rel=$actual
-            elif [ -z "${DOC_TRACKED[$rel]:-}" ]; then
+            elif ! doc_tracked_has "$rel"; then
                 [ "$first" -eq 1 ] && printf 'untracked-resource|%s:%s|documentation references a file that exists but is not tracked by git: %s\n' "$base" "$ln" "$t"
                 rel=""
             fi
@@ -342,7 +388,7 @@ doc_missing() {  # $1 root, $2 readme; prints "kind|file:line|message"
             printf 'missing-resource|%s:%s|documentation references a file that does not exist: %s\n' "$base" "$ln" "$t"
         fi
         case $rel in *.sh|*.bash) ;; *) continue ;; esac
-        [ "${DOC_TRACKED_MODE[$rel]:-}" = "100644" ] || continue
+        [ "$(doc_tracked_mode "$rel")" = "100644" ] || continue
         trimmed=${ctx#"${ctx%%[![:space:]]*}"}
         trimmed=${trimmed#\$ }
         direct=0
