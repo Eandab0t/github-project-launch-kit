@@ -270,7 +270,7 @@ fi
 # --- archive contents ---------------------------------------------------------
 for kind in $artifacts; do
     art=$(artifact "$kind")
-    for required in README.md launch-kit.sh launch-kit.ps1; do
+    for required in README.md LICENSE launch-kit.sh launch-kit.ps1; do
         if [ -f "$art/$required" ]; then
             okmsg "$kind archive contains $required"
         else

@@ -9,6 +9,8 @@ grep -q "Version = \"$version\"" "$root/launch-kit.ps1" ||
     { echo "release: PowerShell version does not match $version" >&2; exit 1; }
 grep -q "$version" "$root/README.md" ||
     { echo "release: README does not name $version" >&2; exit 1; }
+[ -f "$root/LICENSE" ] ||
+    { echo "release: LICENSE missing from the repository" >&2; exit 1; }
 
 name="github-project-launch-kit-$version"
 dist="$root/dist"
@@ -16,8 +18,7 @@ stage="$dist/$name"
 rm -rf "$stage"
 rm -f "$dist/$name.tar.gz" "$dist/$name.zip" "$dist/$name.tar.gz.sha256" "$dist/$name.zip.sha256"
 mkdir -p "$stage"
-cp "$root/launch-kit.sh" "$root/launch-kit.ps1" "$root/README.md" "$stage/"
-[ -f "$root/LICENSE" ] && cp "$root/LICENSE" "$stage/"
+cp "$root/launch-kit.sh" "$root/launch-kit.ps1" "$root/README.md" "$root/LICENSE" "$stage/"
 
 tar -czf "$dist/$name.tar.gz" -C "$dist" "$name"
 if command -v zip >/dev/null 2>&1; then

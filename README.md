@@ -219,7 +219,8 @@ bash release.sh
 
 This writes `dist/github-project-launch-kit-1.0.0.tar.gz` and `.zip` (when a
 zip tool is available), plus `.sha256` checksums. The archives contain the two
-implementations and this README.
+implementations, this README and the MIT `LICENSE`. `release.sh` refuses to
+build when `LICENSE` is missing.
 
 The archives are tested as archives, not as source:
 
@@ -258,6 +259,10 @@ Bash and PowerShell are tested locally on Windows (Git Bash and Windows
 PowerShell 5.1). The CI matrix adds Ubuntu and Windows Bash runs, plus a macOS
 job that runs the suite under `/bin/bash`, the Bash 3.2 that macOS ships. Hosted
 CI results are unverified until the workflow runs remotely.
+
+## License
+
+MIT, see `LICENSE`.
 
 ## Related
 
