@@ -205,6 +205,13 @@ rule change that adds a finding fails as unadjudicated, one that unmasks a
 known false positive fails as a regression, and one that stops reporting a
 true positive fails as a lost detection.
 
+That harness needs the clones, so the suites run its offline half instead:
+`tests/corpus/check.sh` enforces the 27 pinned commits, checks that every
+`expected.csv` row names a pinned repo and a verdict, and requires every rule
+id either port can emit to appear in `tests/corpus/kinds.txt` -- adjudicated,
+or recorded as measured absent from this corpus. Adding a rule id without
+saying what the corpus does with it fails the Bash suite on every runner.
+
 The PowerShell suite also runs the Bash port's JSON output against the same
 fixture and compares findings, checklist and exit code. GitHub Actions runs
 the Bash suite on Ubuntu and Windows, the same suite on macOS under `/bin/bash`

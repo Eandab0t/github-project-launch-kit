@@ -1,0 +1,19 @@
+# Rule ids the kit's documentation check can emit, and how the corpus accounts
+# for each one.
+#
+# adjudicated    expected.csv holds hand-read rows for this kind.
+# not-on-corpus  measured absent from the pinned corpus; if a rule change makes
+#                it fire there, run.sh reports the finding as unadjudicated and
+#                this file has to move here to expected.csv.
+#
+# tests/corpus/check.sh fails when a port emits a kind that is missing from this
+# file, when a declared kind no longer exists in either port, or when a kind is
+# both adjudicated and not-on-corpus.
+case-mismatch         not-on-corpus
+executable-bit        not-on-corpus
+manager-mismatch      adjudicated
+missing-resource      adjudicated
+missing-script        adjudicated
+multi-lockfile        not-on-corpus
+untracked-resource    not-on-corpus
+version-mismatch      not-on-corpus

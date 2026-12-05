@@ -367,6 +367,21 @@ assert_false "self-scan gate: unknown-category error fails" bash "$selfscan_scri
 : >"$tmp/empty.json"
 assert_false "self-scan gate: unreadable report fails" bash "$selfscan_script" "$tmp/empty.json"
 
+# The corpus contract has an offline half: pins, adjudicated rows, and every
+# rule id accounted for, so a rule change cannot add findings silently.
+corpus_check="$(cd "$(dirname "$0")" && pwd)/corpus/check.sh"
+assert_true "corpus: pins, rows and rule ids check out" bash "$corpus_check"
+cp "$PWD/launch-kit.sh" "$tmp/kit-newkind.sh"
+printf '%s\n' "" "printf 'brand-new-kind|README.md:1|a rule the corpus never saw\n'" >>"$tmp/kit-newkind.sh"
+assert_false "corpus: an unaccounted rule id fails" \
+    env KIT_SH="$tmp/kit-newkind.sh" bash "$corpus_check"
+grep -v '^[[:space:]]*#' "$PWD/tests/corpus/repos.txt" | sed '/^$/d' | head -n 26 >"$tmp/repos-26.txt"
+assert_false "corpus: a shortened pin list fails" \
+    env CORPUS_REPOS="$tmp/repos-26.txt" bash "$corpus_check"
+grep -v ',manager-mismatch,' "$PWD/tests/corpus/expected.csv" >"$tmp/expected-no-mm.csv"
+assert_false "corpus: a dropped adjudicated rule id fails" \
+    env CORPUS_EXPECTED="$tmp/expected-no-mm.csv" bash "$corpus_check"
+
 json_strict=$(bash "$PWD/launch-kit.sh" --json --strict --path "$strict_bad")
 assert_match "json: strict flag reported" "$json_strict" '"strict": true'
 assert_match "json: strict exit code reported" "$json_strict" '"exitCode": 2'
