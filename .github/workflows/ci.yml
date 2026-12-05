@@ -64,7 +64,9 @@ jobs:
 
   package:
     name: Release artifacts
-    needs: [bash, powershell]
+    # Apple's bash 3.2 is a supported target, so a red macOS leg blocks the
+    # archives instead of shipping from a green Ubuntu/Windows pair.
+    needs: [bash, powershell, bash-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
