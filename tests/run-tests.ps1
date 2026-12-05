@@ -564,6 +564,58 @@ try {
     Assert "guards: missing gh stays explain" ($g["Branch"] -eq "explain")
     Assert "guards: missing gh makes no call" ((Get-GhCalls).Count -eq 0)
     $global:LASTEXITCODE = 0
+
+    # --- 19. the -Apply promises -----------------------------------------------
+    # Run end to end, but on repos without an origin remote, so no gh call happens.
+    $kit = Join-Path $PSScriptRoot "..\launch-kit.ps1"
+    $psApply = Join-Path $tmp "applyrepo"
+    New-Item -ItemType Directory $psApply -Force | Out-Null
+    Set-Content (Join-Path $psApply "README.md") "# A"
+    & git -c core.autocrlf=false -C $psApply init -q *> $null
+    & git -c core.autocrlf=false -C $psApply add README.md *> $null
+    $applyOut = ((& $kit -Apply -Path $psApply) *>&1 | Out-String)
+    Assert "apply: exit 0 on a repo with warnings" ($LASTEXITCODE -eq 0)
+    Assert "apply: reports the checklist it wrote" ($applyOut -match "wrote LAUNCH-CHECKLIST\.md")
+    $checklist = Join-Path $psApply "LAUNCH-CHECKLIST.md"
+    Assert "apply: wrote LAUNCH-CHECKLIST.md" (Test-Path -LiteralPath $checklist)
+    Assert "apply: checklist has the header" ((Get-Content -LiteralPath $checklist -Raw) -match "# Launch checklist")
+
+    # Never over an existing checklist, even one the user wrote by hand.
+    Set-Content -LiteralPath $checklist -Value "hand written"
+    $applyAgain = ((& $kit -Apply -Path $psApply) *>&1 | Out-String)
+    Assert "apply: second run exits 0" ($LASTEXITCODE -eq 0)
+    Assert "apply: says the existing checklist was left alone" ($applyAgain -match "already exists - left untouched")
+    Assert "apply: existing checklist is untouched" ((Get-Content -LiteralPath $checklist -Raw).Trim() -eq "hand written")
+
+    # -Apply -Json: still writes the file, prints only the JSON object.
+    $psApplyJson = Join-Path $tmp "applyjson"
+    New-Item -ItemType Directory $psApplyJson -Force | Out-Null
+    Set-Content (Join-Path $psApplyJson "README.md") "# J"
+    & git -c core.autocrlf=false -C $psApplyJson init -q *> $null
+    & git -c core.autocrlf=false -C $psApplyJson add README.md *> $null
+    $applyJsonRaw = ((& $kit -Apply -Json -Path $psApplyJson) *>&1 | Out-String)
+    Assert "apply+json: exit 0" ($LASTEXITCODE -eq 0)
+    $applyJson = $applyJsonRaw | ConvertFrom-Json
+    Assert "apply+json: output is only the JSON object" ($applyJsonRaw.TrimStart().StartsWith("{"))
+    Assert "apply+json: reports apply mode" ($applyJson.mode -eq "apply")
+    Assert "apply+json: carries the checklist" (@($applyJson.checklist).Count -gt 0)
+    Assert "apply+json: still wrote the checklist file" (Test-Path -LiteralPath (Join-Path $psApplyJson "LAUNCH-CHECKLIST.md"))
+    Assert "apply+json: no text report leaked in" ($applyJsonRaw -notmatch "wrote LAUNCH-CHECKLIST")
+
+    # -Strict -Apply: the strict exit code and the write happen together.
+    $psApplyStrict = Join-Path $tmp "applystrict"
+    New-Item -ItemType Directory $psApplyStrict -Force | Out-Null
+    Set-Content (Join-Path $psApplyStrict "README.md") "# S"
+    & git -c core.autocrlf=false -C $psApplyStrict init -q *> $null
+    & git -c core.autocrlf=false -C $psApplyStrict add README.md *> $null
+    & $kit -Strict -Apply -Path $psApplyStrict *> $null
+    Assert "strict+apply: exit 2 with local findings" ($LASTEXITCODE -eq 2)
+    Assert "strict+apply: wrote the checklist anyway" (Test-Path -LiteralPath (Join-Path $psApplyStrict "LAUNCH-CHECKLIST.md"))
+    $strictApplyRaw = ((& $kit -Strict -Apply -Json -Path $psApplyStrict) *>&1 | Out-String)
+    $strictApply = $strictApplyRaw | ConvertFrom-Json
+    Assert "strict+apply+json: exit status is 2" ($LASTEXITCODE -eq 2)
+    Assert "strict+apply+json: exitCode 2 reported" ($strictApply.exitCode -eq 2)
+    Assert "strict+apply+json: strict flag reported" ($strictApply.strict -eq $true)
 }
 finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

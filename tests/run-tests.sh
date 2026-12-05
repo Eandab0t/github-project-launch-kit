@@ -572,5 +572,54 @@ kit_src=$PWD/launch-kit.sh
 bash4_hits=$(grep -nE 'declare -A|local -A|declare -n |local -n |mapfile|readarray|\[\[ -v |&>>|\|&|coproc|\$\{[^}]*,,|\$\{[^}]*\^\^' "$kit_src" || true)
 assert_eq "portability: no bash 4 declarations or expansions" "" "$bash4_hits"
 
+# --- 19. the --apply promises -----------------------------------------------------
+# Run end to end, but on repos without an origin remote, so no gh call can happen.
+apply_repo="$tmp/applyrepo"
+mkdir -p "$apply_repo"
+printf '# A\n' >"$apply_repo/README.md"
+git -C "$apply_repo" init -q >/dev/null 2>&1
+git -C "$apply_repo" add README.md >/dev/null 2>&1
+apply_out=$(bash "$PWD/launch-kit.sh" --apply --path "$apply_repo" 2>&1)
+assert_eq    "apply: exit 0 on a repo with warnings" "0" "$?"
+assert_match "apply: reports the checklist it wrote" "$apply_out" "wrote LAUNCH-CHECKLIST.md"
+assert_true  "apply: wrote LAUNCH-CHECKLIST.md" [ -f "$apply_repo/LAUNCH-CHECKLIST.md" ]
+assert_match "apply: checklist has the header" "$(cat "$apply_repo/LAUNCH-CHECKLIST.md")" "# Launch checklist"
+
+# Never over an existing checklist, even one the user wrote by hand.
+printf 'hand written\n' >"$apply_repo/LAUNCH-CHECKLIST.md"
+apply_again=$(bash "$PWD/launch-kit.sh" --apply --path "$apply_repo" 2>&1)
+assert_eq    "apply: second run exits 0" "0" "$?"
+assert_match "apply: says the existing checklist was left alone" "$apply_again" "already exists - left untouched"
+assert_eq    "apply: existing checklist is untouched" "hand written" "$(cat "$apply_repo/LAUNCH-CHECKLIST.md")"
+
+# --apply --json: still writes the file, prints only the JSON object.
+apply_json_repo="$tmp/applyjson"
+mkdir -p "$apply_json_repo"
+printf '# J\n' >"$apply_json_repo/README.md"
+git -C "$apply_json_repo" init -q >/dev/null 2>&1
+git -C "$apply_json_repo" add README.md >/dev/null 2>&1
+apply_json=$(bash "$PWD/launch-kit.sh" --apply --json --path "$apply_json_repo" 2>&1)
+assert_eq       "apply+json: exit 0" "0" "$?"
+assert_eq       "apply+json: output is only the JSON object" "{" "$(printf '%s\n' "$apply_json" | head -1)"
+assert_match    "apply+json: reports apply mode" "$apply_json" '"mode": "apply"'
+assert_match    "apply+json: carries the checklist" "$apply_json" '"checklist": \['
+assert_true     "apply+json: still wrote the checklist file" [ -f "$apply_json_repo/LAUNCH-CHECKLIST.md" ]
+assert_no_match "apply+json: no text report leaked in" "$apply_json" "wrote LAUNCH-CHECKLIST"
+
+# --strict --apply: the strict exit code and the write happen together.
+apply_strict_repo="$tmp/applystrict"
+mkdir -p "$apply_strict_repo"
+printf '# S\n' >"$apply_strict_repo/README.md"
+git -C "$apply_strict_repo" init -q >/dev/null 2>&1
+git -C "$apply_strict_repo" add README.md >/dev/null 2>&1
+bash "$PWD/launch-kit.sh" --strict --apply --path "$apply_strict_repo" >/dev/null 2>&1
+assert_eq   "strict+apply: exit 2 with local findings" "2" "$?"
+assert_true "strict+apply: wrote the checklist anyway" [ -f "$apply_strict_repo/LAUNCH-CHECKLIST.md" ]
+apply_strict_json=$(bash "$PWD/launch-kit.sh" --strict --apply --json --path "$apply_strict_repo" 2>&1)
+strict_apply_code=$?
+assert_eq    "strict+apply+json: exit status is 2" "2" "$strict_apply_code"
+assert_match "strict+apply+json: exitCode 2 reported" "$apply_strict_json" '"exitCode": 2'
+assert_match "strict+apply+json: strict flag reported" "$apply_strict_json" '"strict": true'
+
 if [ "$f" -gt 0 ]; then printf '%s test(s) failed\n' "$f"; exit 1; fi
 printf 'all %s tests passed\n' "$p"
