@@ -137,7 +137,9 @@ function Test-GitRepo([string]$Dir) {
 }
 
 function Get-ProjectFiles([string]$Dir) {
-    $files = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue)
+    # -Force: on Unix PowerShell treats dot-prefixed files as hidden, so without
+    # it .gitignore/.env/.npmrc are invisible to every check below.
+    $files = @(Get-ChildItem -LiteralPath $Dir -File -Force -ErrorAction SilentlyContinue)
     $readme  = $files | Where-Object { $_.Name -match '^readme' } | Select-Object -First 1
     $license = $files | Where-Object { $_.Name -match '^(license|licence|copying)' } | Select-Object -First 1
     $ign     = $files | Where-Object { $_.Name -eq '.gitignore' } | Select-Object -First 1
@@ -193,7 +195,7 @@ function Get-ScanTargets([string]$Dir) {
         if ($paths.Count -gt 0) { return $paths }
     }
     $skip = '\\(\.git|node_modules|\.venv|venv|dist|build|target|vendor|__pycache__)(\\|$)'
-    return @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue |
+    return @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch $skip } |
         Select-Object -First 3000 -ExpandProperty FullName)
 }

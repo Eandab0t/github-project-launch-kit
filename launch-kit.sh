@@ -236,6 +236,10 @@ doc_commands() {  # $1 readme; prints "line<TAB>token<TAB>context"
     [ -f "$1" ] || return 0
     awk '
         {
+            # A CRLF README keeps its CR in $0, which would make every token a
+            # different path ("docs/guide.md\r") and silently drop the checks
+            # that depend on an exact match.
+            sub(/\r$/, "")
             ctx=$0
             gsub(/\t/, " ", ctx)
             line=$0
