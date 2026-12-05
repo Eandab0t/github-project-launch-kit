@@ -572,6 +572,12 @@ kit_src=$PWD/launch-kit.sh
 bash4_hits=$(grep -nE 'declare -A|local -A|declare -n |local -n |mapfile|readarray|\[\[ -v |&>>|\|&|coproc|\$\{[^}]*,,|\$\{[^}]*\^\^' "$kit_src" || true)
 assert_eq "portability: no bash 4 declarations or expansions" "" "$bash4_hits"
 
+# bash 3.2 also treats an empty array as unset under `set -u` (only 4.4 stopped doing
+# that), so every array word expansion needs the ${a[@]+"${a[@]}"} guard. The grep
+# above cannot see this: `for x in "${a[@]}"` is valid in both shells until a is empty.
+unguarded_arrays=$(grep -nE '(^|[^+])"\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"' "$kit_src" || true)
+assert_eq "portability: every array expansion is guarded for set -u" "" "$unguarded_arrays"
+
 # --- 19. the --apply promises -----------------------------------------------------
 # Run end to end, but on repos without an origin remote, so no gh call can happen.
 apply_repo="$tmp/applyrepo"

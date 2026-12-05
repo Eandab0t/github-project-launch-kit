@@ -165,9 +165,9 @@ find_matches() {  # $1 = dir, $2 = "secrets" | "paths"; prints "name -> path:lin
     local dir=$1
     local -a names regexes
     if [ "$2" = "secrets" ]; then
-        names=("${SECRET_NAME[@]}"); regexes=("${SECRET_REGEX[@]}")
+        names=(${SECRET_NAME[@]+"${SECRET_NAME[@]}"}); regexes=(${SECRET_REGEX[@]+"${SECRET_REGEX[@]}"})
     else
-        names=("${PATH_NAME[@]}");   regexes=("${PATH_REGEX[@]}")
+        names=(${PATH_NAME[@]+"${PATH_NAME[@]}"});   regexes=(${PATH_REGEX[@]+"${PATH_REGEX[@]}"})
     fi
     local had_nc=0
     shopt -q nocasematch && had_nc=1
@@ -216,6 +216,8 @@ VERSION_CLAIM_RE='(requires?|needs?|minimum( of)?|at least|must (use|run|have))[
 NPM_BUILTINS=' install i add remove rm uninstall update upgrade global link unlink publish pack init create exec dlx ci audit config cache why outdated run test start stop restart version help '
 
 # Indexed array, not an associative one: stock macOS bash is 3.2.
+# Array word expansions are written ${a[@]+"${a[@]}"} everywhere below: bash 3.2
+# treats an empty array as unset under `set -u` and exits, and only 4.4 dropped that.
 DOC_SEEN=()
 
 doc_seen() {  # $1 target; records it, returns 1 when it was already recorded
@@ -640,20 +642,20 @@ emit_json() {  # $1 root, $2 is_repo, $3 exit code
     [ -n "$F_GITIGNORE" ] || finding_add "project-files" "warning" ".gitignore not found" "" ""
     [ -n "$F_METADATA" ]  || finding_add "project-files" "warning" "no project metadata (package.json, pyproject.toml, go.mod, ...)" "" ""
     local h kind src msg
-    for h in "${doc_issues[@]}"; do
+    for h in ${doc_issues[@]+"${doc_issues[@]}"}; do
         kind=${h%%|*}; src=${h#*|}; msg=${src#*|}; src=${src%%|*}
         finding_add "documentation" "warning" "$msg" "$src" "$kind"
     done
-    for h in "${secret_hits[@]}"; do
+    for h in ${secret_hits[@]+"${secret_hits[@]}"}; do
         src=${h#* -> }
         [ "$src" = "$h" ] && src=""
         finding_add "secrets" "error" "possible secret: $h" "$src" ""
     done
     [ -n "$env_note" ] && finding_add "environment" "warning" "$env_note" ".env" ""
-    for h in "${local_sensitive[@]}"; do
+    for h in ${local_sensitive[@]+"${local_sensitive[@]}"}; do
         finding_add "secrets" "warning" "sensitive local file is untracked and not ignored: $h" "$h" ""
     done
-    for h in "${path_hits[@]}"; do
+    for h in ${path_hits[@]+"${path_hits[@]}"}; do
         src=${h#* -> }
         [ "$src" = "$h" ] && src=""
         finding_add "personal-paths" "warning" "personal path: $h" "$src" ""
@@ -737,7 +739,7 @@ main() {
             ok "documentation matches the project"
         else
             local kind src msg
-            for h in "${doc_issues[@]}"; do
+            for h in ${doc_issues[@]+"${doc_issues[@]}"}; do
                 kind=${h%%|*}; src=${h#*|}; msg=${src#*|}; src=${src%%|*}
                 warn "$msg [$src]"
             done
@@ -756,14 +758,14 @@ main() {
     local env_note; env_note=$(check_env_note "$root")
 
     if [ "${#secret_hits[@]}" -gt 0 ]; then
-        for h in "${secret_hits[@]}"; do err "possible secret: $h"; done
+        for h in ${secret_hits[@]+"${secret_hits[@]}"}; do err "possible secret: $h"; done
     else
         ok "no obvious secrets in tracked files"
     fi
     [ -n "$env_note" ] && warn "$env_note"
-    for h in "${local_sensitive[@]}"; do warn "sensitive local file is untracked and not ignored: $h"; done
+    for h in ${local_sensitive[@]+"${local_sensitive[@]}"}; do warn "sensitive local file is untracked and not ignored: $h"; done
     if [ "${#path_hits[@]}" -gt 0 ]; then
-        for h in "${path_hits[@]}"; do warn "personal path: $h"; done
+        for h in ${path_hits[@]+"${path_hits[@]}"}; do warn "personal path: $h"; done
     else
         ok "no personal paths found"
     fi
@@ -787,23 +789,23 @@ main() {
     { [ "$GUARD_DEP" = "pending" ] || [ "$GUARD_DEP" = "unavailable" ]; } && pending+=("Turn on Dependabot alerts (Settings > Advanced Security)")
     { [ "$GUARD_SECRET" = "pending" ] || [ "$GUARD_SECRET" = "manual" ]; } && pending+=("Turn on secret scanning push protection (Settings > Advanced Security)")
     local -a doc_items=()
-    for h in "${doc_issues[@]}"; do
+    for h in ${doc_issues[@]+"${doc_issues[@]}"}; do
         src=${h#*|}
         doc_items+=("Fix documentation drift: ${src#*|}")
     done
-    for h in "${local_sensitive[@]}"; do pending+=("Ignore or remove sensitive local file: $h"); done
+    for h in ${local_sensitive[@]+"${local_sensitive[@]}"}; do pending+=("Ignore or remove sensitive local file: $h"); done
     build_checklist "$is_repo" "$F_README" "$F_LICENSE" "$F_GITIGNORE" "$F_METADATA" \
         "${#secret_hits[@]}" "${#path_hits[@]}" "$env_note" \
         ${doc_items[@]+"${doc_items[@]}"} ${pending[@]+"${pending[@]}"}
     local item
-    for item in "${CHECKLIST[@]}"; do ui "  - [ ] $item"; done
+    for item in ${CHECKLIST[@]+"${CHECKLIST[@]}"}; do ui "  - [ ] $item"; done
     if [ "$APPLY" -eq 1 ]; then
         if [ -e "$root/LAUNCH-CHECKLIST.md" ]; then
             warn "LAUNCH-CHECKLIST.md already exists - left untouched"
         else
             {
                 printf '# Launch checklist\n\nGenerated by GitHub Project Launch Kit on %s.\n\n' "$(date +%F)"
-                for item in "${CHECKLIST[@]}"; do printf -- '- [ ] %s\n' "$item"; done
+                for item in ${CHECKLIST[@]+"${CHECKLIST[@]}"}; do printf -- '- [ ] %s\n' "$item"; done
             } >"$root/LAUNCH-CHECKLIST.md"
             ok "wrote LAUNCH-CHECKLIST.md"
         fi
