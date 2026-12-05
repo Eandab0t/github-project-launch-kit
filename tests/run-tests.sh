@@ -331,6 +331,24 @@ if command -v cygpath >/dev/null 2>&1; then
 else
     assert_match "json: root is absolute" "$json_root_line" '"root": "/'
 fi
+
+# Cross-port: the same fixture must yield the same native root in both ports.
+ps_exe=""
+for c in pwsh powershell.exe; do
+    if command -v "$c" >/dev/null 2>&1; then ps_exe=$c; break; fi
+done
+if [ -n "$ps_exe" ] && command -v cygpath >/dev/null 2>&1; then
+    ps_args=(-NoProfile)
+    case $ps_exe in *powershell*) ps_args+=(-ExecutionPolicy Bypass) ;; esac
+    json_ps=$("$ps_exe" "${ps_args[@]}" -File "$PWD/launch-kit.ps1" -Json -Path "$(cygpath -w "$strict_bad")" 2>/dev/null)
+    assert_eq "json parity: root matches the PowerShell port" \
+        "$(printf '%s\n' "$json_out" | sed -n 's/^  "root": "\(.*\)",$/\1/p')" \
+        "$(printf '%s\n' "$json_ps" | sed -n 's/^ *"root": *"\(.*\)",$/\1/p')"
+elif [ -n "$ps_exe" ]; then
+    printf 'skip - json parity: root across ports (no cygpath to hand PowerShell a Windows path)\n'
+else
+    printf 'skip - json parity: root across ports (no PowerShell on this machine)\n'
+fi
 json_nonrepo=$(bash "$PWD/launch-kit.sh" --json --path "$tmp/plain")
 assert_match "json: repository error" "$json_nonrepo" '"category": "repository"'
 assert_match "json: security exit code" "$json_nonrepo" '"exitCode": 1'

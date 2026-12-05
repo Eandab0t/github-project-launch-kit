@@ -421,6 +421,11 @@ try {
         Assert "json parity: findings match Bash" (($bashFindings -join "`n") -eq ($psFindings -join "`n"))
         Assert "json parity: checklist matches Bash" ((@($bashJson.checklist) -join "`n") -eq (@($psJson.checklist) -join "`n"))
         Assert "json parity: exit code matches Bash" ($bashJson.exitCode -eq $psJson.exitCode)
+        # The path consumers open files with must not drift on one side only.
+        Assert "json parity: root matches Bash" ($bashJson.root -eq $psJson.root)
+        if ($env:OS -eq "Windows_NT") {
+            Assert "json parity: root is a native drive path" ($bashJson.root -match '^[A-Za-z]:\\')
+        }
     }
     # --- 18. GitHub guards through a stand-in gh -------------------------------
     # The only code that can change a user's repo settings. `gh` is shadowed by a
