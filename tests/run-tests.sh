@@ -357,6 +357,16 @@ assert_match "json: security exit code" "$json_nonrepo" '"exitCode": 1'
 json_secret=$(bash "$PWD/launch-kit.sh" --json --path "$tmp/sec")
 assert_match "json: secret finding is redacted name/path" "$json_secret" '"category": "secrets"'
 assert_no_match "json: secret value never printed" "$json_secret" "$aws_key"
+# The CI self-scan gate must fail on any error-severity finding, not just the
+# categories that exist today, and must not pass on a report it cannot read.
+selfscan_script="$(cd "$(dirname "$0")" && pwd)/self-scan.sh"
+printf '{\n  "tool": "github-project-launch-kit",\n  "findings": [\n    {"category": "personal-paths", "severity": "warning", "message": "advisory"}\n  ]\n}\n' >"$tmp/warn.json"
+assert_true "self-scan gate: advisory warnings pass" bash "$selfscan_script" "$tmp/warn.json"
+printf '{\n  "tool": "github-project-launch-kit",\n  "findings": [\n    {"category": "a-detector-added-later", "severity": "error", "message": "boom"}\n  ]\n}\n' >"$tmp/err.json"
+assert_false "self-scan gate: unknown-category error fails" bash "$selfscan_script" "$tmp/err.json"
+: >"$tmp/empty.json"
+assert_false "self-scan gate: unreadable report fails" bash "$selfscan_script" "$tmp/empty.json"
+
 json_strict=$(bash "$PWD/launch-kit.sh" --json --strict --path "$strict_bad")
 assert_match "json: strict flag reported" "$json_strict" '"strict": true'
 assert_match "json: strict exit code reported" "$json_strict" '"exitCode": 2'
