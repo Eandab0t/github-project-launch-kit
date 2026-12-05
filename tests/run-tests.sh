@@ -572,10 +572,21 @@ kit_src=$PWD/launch-kit.sh
 bash4_hits=$(grep -nE 'declare -A|local -A|declare -n |local -n |mapfile|readarray|\[\[ -v |&>>|\|&|coproc|\$\{[^}]*,,|\$\{[^}]*\^\^' "$kit_src" || true)
 assert_eq "portability: no bash 4 declarations or expansions" "" "$bash4_hits"
 
-# bash 3.2 also treats an empty array as unset under `set -u` (only 4.4 stopped doing
-# that), so every array word expansion needs the ${a[@]+"${a[@]}"} guard. The grep
-# above cannot see this: `for x in "${a[@]}"` is valid in both shells until a is empty.
-unguarded_arrays=$(grep -nE '(^|[^+])"\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"' "$kit_src" || true)
+# bash 3.2 also treats an empty array as unset under `set -u` (4.4 stopped doing that),
+# so an expansion has to be ${a[@]+"${a[@]}"}. The bash-4 grep above cannot see this, and
+# a quoting-sensitive grep misses `"${a[*]}"`, an unquoted ${a[@]} and a sliced
+# `"${a[@]:1}"` too. Strip the two allowed shapes -- the count ${#a[@]} and the guard
+# itself -- and report whatever array expansion is left, whatever its spelling.
+unguarded_arrays=$(awk '
+    {
+        line = $0
+        gsub(/[$][{]#[A-Za-z_][A-Za-z0-9_]*[[][*@][]][}]/, "", line)
+        gsub(/[$][{][A-Za-z_][A-Za-z0-9_]*[[][*@][]][+]["][$][{][A-Za-z_][A-Za-z0-9_]*[[][*@][]][}]["][}]/, "", line)
+        if (line ~ /[$][{][A-Za-z_][A-Za-z0-9_]*[[][*@][]]/) printf "%d: %s\n", NR, $0
+    }
+' "$kit_src")
+awk_status=$?
+assert_eq "portability: the array guard itself runs" "0" "$awk_status"
 assert_eq "portability: every array expansion is guarded for set -u" "" "$unguarded_arrays"
 
 # --- 19. the --apply promises -----------------------------------------------------
