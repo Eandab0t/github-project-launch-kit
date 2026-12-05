@@ -614,6 +614,21 @@ finding_add() {  # category severity message source kind
     F_CAT+=("$1"); F_SEV+=("$2"); F_MSG+=("$3"); F_SRC+=("$4"); F_KIND+=("$5")
 }
 
+json_root() {  # $1 path as this shell sees it; prints a native path for JSON consumers
+    # Git Bash and Cygwin report /c/..., or /tmp/... with no drive at all. A
+    # consumer of the JSON needs the native form, which is also what the
+    # PowerShell port prints for the same folder. The terminal output keeps the
+    # shell's own path, because that is what the user typed against.
+    if command -v cygpath >/dev/null 2>&1; then
+        local native
+        if native=$(cygpath -w "$1" 2>/dev/null) && [ -n "$native" ]; then
+            printf '%s' "$native"
+            return 0
+        fi
+    fi
+    printf '%s' "$1"
+}
+
 emit_json() {  # $1 root, $2 is_repo, $3 exit code
     local root=$1 is_repo=$2 code=$3 i n
     F_CAT=(); F_SEV=(); F_MSG=(); F_SRC=(); F_KIND=()
@@ -647,7 +662,7 @@ emit_json() {  # $1 root, $2 is_repo, $3 exit code
     printf '{\n'
     printf '  "tool": "github-project-launch-kit",\n'
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
-    printf '  "root": "%s",\n' "$(json_escape "$root")"
+    printf '  "root": "%s",\n' "$(json_escape "$(json_root "$root")")"
     printf '  "mode": "%s",\n' "$([ "$APPLY" -eq 1 ] && printf apply || printf dry-run)"
     printf '  "strict": %s,\n' "$([ "$STRICT" -eq 1 ] && printf true || printf false)"
     printf '  "isGitRepo": %s,\n' "$([ "$is_repo" -eq 1 ] && printf true || printf false)"

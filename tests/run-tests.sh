@@ -323,6 +323,14 @@ json_out=$(bash "$PWD/launch-kit.sh" --json --path "$strict_bad")
 assert_match "json: tool and version" "$json_out" '"tool": "github-project-launch-kit"'
 assert_match "json: project finding" "$json_out" '"category": "project-files"'
 assert_match "json: exit code field" "$json_out" '"exitCode": 0'
+# A JSON consumer needs a real path, not the /c/... form Git Bash hands the shell.
+json_root_line=$(printf '%s\n' "$json_out" | grep '"root"')
+if command -v cygpath >/dev/null 2>&1; then
+    assert_match    "json: root is a native Windows path" "$json_root_line" '"root": "[A-Za-z]:'
+    assert_no_match "json: root is not an MSYS path"      "$json_root_line" '"root": "/'
+else
+    assert_match "json: root is absolute" "$json_root_line" '"root": "/'
+fi
 json_nonrepo=$(bash "$PWD/launch-kit.sh" --json --path "$tmp/plain")
 assert_match "json: repository error" "$json_nonrepo" '"category": "repository"'
 assert_match "json: security exit code" "$json_nonrepo" '"exitCode": 1'

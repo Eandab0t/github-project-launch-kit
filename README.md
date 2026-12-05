@@ -154,6 +154,11 @@ available. Both ports emit the same structure:
 }
 ```
 
+`root` is the checked folder in the platform's native form: a drive path such
+as `C:\\code\\repo` under Git Bash or Cygwin, where the shell itself uses
+`/c/code/repo`, and a POSIX path elsewhere. The text report keeps the shell's
+own path.
+
 `findings[].category` is one of `repository`, `project-files`, `documentation`,
 `secrets`, `environment` or `personal-paths`. `severity` is `error` or
 `warning`. `kind` is the documentation finding kind, or an empty string.
