@@ -2,7 +2,7 @@
 
 A small CLI that prepares a folder or repo for GitHub: checks, warnings and a
 launch checklist. No AI, no telemetry, no plugins, no config files.
-Dry-run by default. Version **1.0.0** release candidate.
+Dry-run by default. Version **1.0.0**.
 
 ## Install
 
@@ -278,9 +278,11 @@ few minutes; it is a release gate, not part of the fast suite.
 - PowerShell 5.1+ on Windows, or bash 3.2+ on Linux, macOS or Git Bash
 
 Bash and PowerShell are tested locally on Windows (Git Bash and Windows
-PowerShell 5.1). The CI matrix adds Ubuntu and Windows Bash runs, plus a macOS
-job that runs the suite under `/bin/bash`, the Bash 3.2 that macOS ships. Hosted
-CI results are unverified until the workflow runs remotely.
+PowerShell 5.1). CI runs the Bash suite on Ubuntu and Windows, the same suite
+under `/bin/bash` on macOS (the Bash 3.2 macOS ships), and the PowerShell suite
+on Windows. The release archives are built and verified only after those three
+suite jobs pass; the job that builds them runs `release.sh` and
+`tests/release-test.sh` on the archives themselves.
 
 ## License
 
