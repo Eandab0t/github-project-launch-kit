@@ -64,6 +64,11 @@ printf -- '%s\nabc\n'                            "$private_key" >"$tmp/sec/id_rs
 printf 'my token is %s\n'                        "$gh_token"   >"$tmp/sec/notes.md"
 printf 'just regular text, nothing to see\n'     >"$tmp/sec/clean.txt"
 printf 'API_KEY = "YOUR_EXAMPLE_KEY_HERE"\n'     >"$tmp/sec/placeholder.txt"
+stripe_key="sk_""live_""51H8xQ2eZvKYlo2C"
+npm_token="npm_""abcdefghijklmnopqrstuvwxyz0123456789"
+printf 'charge with %s\n' "$stripe_key"                    >"$tmp/sec/stripe.txt"
+printf '//registry.npmjs.org/:_authToken=%s\n' "$npm_token" >"$tmp/sec/npmrc.txt"
+printf 'run npm_install_please now\n'                      >"$tmp/sec/npm-word.txt"
 hits=$(find_matches "$tmp/sec" "secrets")
 assert_match    "AWS access key detected"        "$hits" "AWS access key"
 assert_match    "credential assignment detected" "$hits" "credential assignment -> aws-secret.txt"
@@ -71,6 +76,9 @@ assert_match    "private key detected"           "$hits" "private key block"
 assert_match    "GitHub token detected"          "$hits" "GitHub token"
 assert_no_match "clean file not flagged"         "$hits" "clean.txt"
 assert_no_match "placeholder value not flagged"  "$hits" "placeholder.txt"
+assert_match    "Stripe live key detected"        "$hits" "Stripe live key -> stripe.txt"
+assert_match    "npm token detected"              "$hits" "npm token -> npmrc.txt"
+assert_no_match "npm-like word not flagged"       "$hits" "npm-word.txt"
 
 # --- 5. personal path detection -------------------------------------------------
 win_user="C:""\Users\ean\Documents\report.docx"
@@ -360,6 +368,34 @@ assert_no_match "secrets: example env not warned" "$sens_out" ".env.example"
 printf '.env*\n' >"$sensitive_repo/.gitignore"
 git -C "$sensitive_repo" add .gitignore >/dev/null 2>&1
 assert_eq "secrets: ignored local file not warned" "" "$(find_local_sensitive "$sensitive_repo")"
+
+# Credential stores, which are what actually leaks a working token.
+cred_repo="$tmp/credrepo"
+mkdir -p "$cred_repo/.aws" "$cred_repo/.docker" "$cred_repo/nested/.aws"
+printf '# C\n' >"$cred_repo/README.md"
+printf 'https://user:pass@github.com\n' >"$cred_repo/.git-credentials"
+printf 'machine api.github.com login me password x\n' >"$cred_repo/.netrc"
+printf '[default]\naws_access_key_id = X\n' >"$cred_repo/.aws/credentials"
+printf '[default]\nregion = eu\n' >"$cred_repo/.aws/config"
+printf '{"auths":{}}\n' >"$cred_repo/.docker/config.json"
+printf 'nested\n' >"$cred_repo/nested/.aws/credentials"
+printf 'x\n' >"$cred_repo/bundle.p12"
+printf 'x\n' >"$cred_repo/bundle.pfx"
+printf '{}\n' >"$cred_repo/config.json"
+printf 'X=1\n' >"$cred_repo/.env.example"
+git -C "$cred_repo" init -q >/dev/null 2>&1
+git -C "$cred_repo" add README.md .aws/config config.json .env.example >/dev/null 2>&1
+cred_out=$(find_local_sensitive "$cred_repo")
+assert_match    "secrets: .git-credentials flagged"         "$cred_out" "^\.git-credentials$"
+assert_match    "secrets: .netrc flagged"                   "$cred_out" "^\.netrc$"
+assert_match    "secrets: .aws/credentials flagged"         "$cred_out" "^\.aws/credentials$"
+assert_match    "secrets: nested .aws/credentials flagged"  "$cred_out" "^nested/\.aws/credentials$"
+assert_match    "secrets: .docker/config.json flagged"      "$cred_out" "^\.docker/config\.json$"
+assert_match    "secrets: p12 bundle flagged"               "$cred_out" "bundle\.p12"
+assert_match    "secrets: pfx bundle flagged"                "$cred_out" "bundle\.pfx"
+assert_no_match "secrets: .aws/config not flagged"          "$cred_out" "^\.aws/config$"
+assert_no_match "secrets: root config.json not flagged"     "$cred_out" "^config\.json$"
+assert_no_match "secrets: example env not flagged"          "$cred_out" "env.example"
 
 # --- 17. GitHub guards through a fake gh -----------------------------------------
 # The only code that can change a user's repo settings. A stand-in gh on PATH

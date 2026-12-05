@@ -99,17 +99,24 @@ check_env_note() {
 find_local_sensitive() {  # $1 root; untracked, unignored sensitive files (names only)
     is_git_repo "$1" || return 0
     command -v git >/dev/null 2>&1 || return 0
-    local f b lower
+    local f b lower rel
     while IFS= read -r -d '' f; do
         b=${f##*/}
         lower=$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')
+        rel=${f#"$1"/}
         case $lower in
             .env) continue ;;
             .env.example|.env.sample|.env.template) continue ;;
-            .env.*|*.pem|*.key|id_rsa|id_ed25519|.npmrc|.pypirc) ;;
-            *) continue ;;
+            .env.*|*.pem|*.p12|*.pfx|*.key|id_rsa|id_ed25519|.npmrc|.pypirc|.netrc|.git-credentials) ;;
+            *)
+                # Credential stores live in a known folder, not at any depth.
+                case $(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]') in
+                    .aws/credentials|*/.aws/credentials) ;;
+                    .docker/config.json|*/.docker/config.json) ;;
+                    *) continue ;;
+                esac ;;
         esac
-        printf '%s\n' "${f#"$1"/}"
+        printf '%s\n' "$rel"
     done < <(git -C "$1" ls-files --others --exclude-standard -z 2>/dev/null)
 }
 
@@ -135,7 +142,7 @@ scan_targets() {
 QOPT='["'"'"']'             # ["']              optional opening quote
 QVAL='[^[:space:]"'"'"']'   # [^[:space:]"']    value chars: no whitespace, no quotes
 
-SECRET_NAME=( "private key block" "AWS access key" "GitHub token" "Google API key" "Slack token" "OpenAI-style key" "credential assignment" )
+SECRET_NAME=( "private key block" "AWS access key" "GitHub token" "Google API key" "Slack token" "OpenAI-style key" "Stripe live key" "npm token" "credential assignment" )
 SECRET_REGEX=( \
     '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' \
     'AKIA[0-9A-Z]{16}' \
@@ -143,6 +150,8 @@ SECRET_REGEX=( \
     'AIza[0-9A-Za-z_-]{35}' \
     'xox[baprs]-[A-Za-z0-9-]{10,}' \
     'sk-[A-Za-z0-9_-]{20,}' \
+    'sk_live_[0-9A-Za-z]{16,}' \
+    'npm_[A-Za-z0-9]{36}' \
     "(api[_-]?key|api[_-]?secret|secret[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)[[:space:]]*[=:][[:space:]]*${QOPT}?${QVAL}{8,}" \
 )
 

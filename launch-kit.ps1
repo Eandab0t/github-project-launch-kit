@@ -64,6 +64,8 @@ $script:SecretPatterns = @(
     @{ Name = 'Google API key';        Regex = 'AIza[0-9A-Za-z_\-]{35}' },
     @{ Name = 'Slack token';           Regex = 'xox[baprs]-[A-Za-z0-9\-]{10,}' },
     @{ Name = 'OpenAI-style key';      Regex = 'sk\-[A-Za-z0-9_\-]{20,}' },
+    @{ Name = 'Stripe live key';       Regex = 'sk_live_[0-9A-Za-z]{16,}' },
+    @{ Name = 'npm token';             Regex = 'npm_[A-Za-z0-9]{36}' },
     @{ Name = 'credential assignment'; Regex = '(?i)(api[_-]?key|api[_-]?secret|secret[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[=:]\s*["'']?[^\s"'']{8,}' }
 )
 
@@ -166,11 +168,15 @@ function Find-LocalSensitive([string]$Dir) {
     foreach ($p in ($r.Output -split "`r?`n")) {
         if (-not $p) { continue }
         $name = Split-Path $p -Leaf
+        $rel = $p.Replace('\', '/')
         if ($name -eq '.env') { continue }
         if ($name -match '^\.env\.(example|sample|template)$') { continue }
-        if ($name -match '^\.env\.' -or $name -match '\.(pem|key)$' -or
-            $name -in @('id_rsa','id_ed25519','.npmrc','.pypirc')) {
-            $hits += $p.Replace('\', '/')
+        # Credential stores live in a known folder, at the root or nested.
+        if ($name -match '^\.env\.' -or $name -match '\.(pem|p12|pfx|key)$' -or
+            $name -in @('id_rsa','id_ed25519','.npmrc','.pypirc','.netrc','.git-credentials') -or
+            $rel -match '(^|/)\.aws/credentials$' -or
+            $rel -match '(^|/)\.docker/config\.json$') {
+            $hits += $rel
         }
     }
     return $hits

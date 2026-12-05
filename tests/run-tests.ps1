@@ -65,6 +65,11 @@ try {
     Set-Content (Join-Path $sec "notes.md")       "my token is $ghToken"
     Set-Content (Join-Path $sec "clean.txt")      "just regular text, nothing to see"
     Set-Content (Join-Path $sec "placeholder.txt") 'API_KEY = "YOUR_EXAMPLE_KEY_HERE"'
+    $stripeKey = 'sk_' + 'live_' + '51H8xQ2eZvKYlo2C'
+    $npmToken  = 'npm_' + 'abcdefghijklmnopqrstuvwxyz0123456789'
+    Set-Content (Join-Path $sec "stripe.txt")   "charge with $stripeKey"
+    Set-Content (Join-Path $sec "npmrc.txt")    "//registry.npmjs.org/:_authToken=$npmToken"
+    Set-Content (Join-Path $sec "npm-word.txt") "run npm_install_please now"
     $hits = @(Find-Secrets $sec)
     Assert "AWS access key detected"       (@($hits | Where-Object { $_ -match "AWS access key" }).Count -gt 0)
     Assert "credential assignment detected" (@($hits | Where-Object { $_ -match "credential assignment" -and $_ -match "aws-secret.txt" }).Count -gt 0)
@@ -72,6 +77,9 @@ try {
     Assert "GitHub token detected"         (@($hits | Where-Object { $_ -match "GitHub token" }).Count -gt 0)
     Assert "clean file not flagged"        (@($hits | Where-Object { $_ -match "clean\.txt" }).Count -eq 0)
     Assert "placeholder value not flagged" (@($hits | Where-Object { $_ -match "placeholder\.txt" }).Count -eq 0)
+    Assert "Stripe live key detected" (@($hits | Where-Object { $_ -match "Stripe live key" -and $_ -match "stripe\.txt" }).Count -gt 0)
+    Assert "npm token detected" (@($hits | Where-Object { $_ -match "npm token" -and $_ -match "npmrc\.txt" }).Count -gt 0)
+    Assert "npm-like word not flagged" (@($hits | Where-Object { $_ -match "npm-word\.txt" }).Count -eq 0)
 
     # --- 5. personal path detection ---------------------------------------------
     $pp = Join-Path $tmp "pp"; New-Item -ItemType Directory $pp | Out-Null
@@ -364,6 +372,36 @@ try {
     Set-Content (Join-Path $sensitiveRepo ".gitignore") ".env*"
     & git -C $sensitiveRepo add .gitignore *> $null
     Assert "secrets: ignored local file not warned" (@(Find-LocalSensitive $sensitiveRepo).Count -eq 0)
+
+    # Credential stores, which are what actually leaks a working token.
+    $credRepo = Join-Path $tmp "credrepo"
+    New-Item -ItemType Directory (Join-Path $credRepo ".aws") -Force | Out-Null
+    New-Item -ItemType Directory (Join-Path $credRepo ".docker") -Force | Out-Null
+    New-Item -ItemType Directory (Join-Path $credRepo "nested/.aws") -Force | Out-Null
+    Set-Content (Join-Path $credRepo "README.md") "# C"
+    Set-Content (Join-Path $credRepo ".git-credentials") "https://user:pass@github.com"
+    Set-Content (Join-Path $credRepo ".netrc") "machine api.github.com login me password x"
+    Set-Content (Join-Path $credRepo ".aws/credentials") "[default] aws_access_key_id = X"
+    Set-Content (Join-Path $credRepo ".aws/config") "[default] region = eu"
+    Set-Content (Join-Path $credRepo ".docker/config.json") '{"auths":{}}'
+    Set-Content (Join-Path $credRepo "nested/.aws/credentials") "nested"
+    Set-Content (Join-Path $credRepo "bundle.p12") "x"
+    Set-Content (Join-Path $credRepo "bundle.pfx") "x"
+    Set-Content (Join-Path $credRepo "config.json") "{}"
+    Set-Content (Join-Path $credRepo ".env.example") "X=1"
+    & git -c core.autocrlf=false -C $credRepo init -q *> $null
+    & git -c core.autocrlf=false -C $credRepo add README.md .aws/config config.json .env.example *> $null
+    $credOut = @(Find-LocalSensitive $credRepo)
+    Assert "secrets: .git-credentials flagged" (@($credOut | Where-Object { $_ -eq ".git-credentials" }).Count -eq 1)
+    Assert "secrets: .netrc flagged" (@($credOut | Where-Object { $_ -eq ".netrc" }).Count -eq 1)
+    Assert "secrets: .aws/credentials flagged" (@($credOut | Where-Object { $_ -eq ".aws/credentials" }).Count -eq 1)
+    Assert "secrets: nested .aws/credentials flagged" (@($credOut | Where-Object { $_ -eq "nested/.aws/credentials" }).Count -eq 1)
+    Assert "secrets: .docker/config.json flagged" (@($credOut | Where-Object { $_ -eq ".docker/config.json" }).Count -eq 1)
+    Assert "secrets: p12 bundle flagged" (@($credOut | Where-Object { $_ -like "*bundle.p12" }).Count -eq 1)
+    Assert "secrets: pfx bundle flagged" (@($credOut | Where-Object { $_ -like "*bundle.pfx" }).Count -eq 1)
+    Assert "secrets: .aws/config not flagged" (@($credOut | Where-Object { $_ -eq ".aws/config" }).Count -eq 0)
+    Assert "secrets: root config.json not flagged" (@($credOut | Where-Object { $_ -eq "config.json" }).Count -eq 0)
+    Assert "secrets: example env not flagged" (@($credOut | Where-Object { $_ -like "*.env.example" }).Count -eq 0)
 
     # --- 17. JSON parity with the Bash port -------------------------------------
     if (Test-CommandAvailable "bash") {
