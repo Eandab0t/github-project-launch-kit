@@ -158,8 +158,10 @@ SECRET_REGEX=( \
 PATH_NAME=( "Windows user path" "Unix home path" "absolute Windows path" )
 PATH_REGEX=( '[A-Za-z]:\\Users\\' '/(Users|home)/[A-Za-z0-9._-]+' '[A-Za-z]:\\[^[:space:]]' )
 
-# Values like "YOUR_API_KEY_HERE" or "$env:TOKEN" are references, not secrets.
-PLACEHOLDER_REGEX='your[_-]?(key|token|secret|password|api)|example|placeholder|change[_-]?me|<[^>]+>|\$\{[^}]*\}|\$env:|process\.env'
+# Values like "YOUR_API_KEY_HERE", "$env:TOKEN" or "_authToken=$TOKEN" are
+# references, not secrets: the value is a variable, so there is nothing in the
+# file to rotate. Only a literal can be a credential.
+PLACEHOLDER_REGEX='your[_-]?(key|token|secret|password|api)|example|placeholder|change[_-]?me|<[^>]+>|\$\{[^}]*\}|\$env:|\$[a-z_][a-z0-9_]*|%[a-z_][a-z0-9_]*%|process\.env'
 
 find_matches() {  # $1 = dir, $2 = "secrets" | "paths"; prints "name -> path:line"
     local dir=$1

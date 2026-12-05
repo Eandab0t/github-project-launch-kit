@@ -75,8 +75,10 @@ $script:PersonalPathPatterns = @(
     @{ Name = 'absolute Windows path'; Regex = '[A-Za-z]:\\[^\s]' }
 )
 
-# Values like "YOUR_API_KEY_HERE" or "$env:TOKEN" are references, not secrets.
-$script:PlaceholderRegex = '(?i)your[_-]?(key|token|secret|password|api)|example|placeholder|change[_-]?me|<[^>]+>|\$\{[^}]*\}|\$env:|process\.env'
+# Values like "YOUR_API_KEY_HERE", "$env:TOKEN" or "_authToken=$TOKEN" are
+# references, not secrets: the value is a variable, so there is nothing in the
+# file to rotate. Only a literal can be a credential.
+$script:PlaceholderRegex = '(?i)your[_-]?(key|token|secret|password|api)|example|placeholder|change[_-]?me|<[^>]+>|\$\{[^}]*\}|\$env:|\$[a-z_][a-z0-9_]*|%[a-z_][a-z0-9_]*%|process\.env'
 
 $script:BinaryExtRegex = '\.(png|jpe?g|gif|ico|pdf|zip|gz|tgz|7z|rar|exe|dll|so|dylib|bin|woff2?|ttf|eot|otf|mp3|mp4|mov|avi|jar|class|pyc|pdb|node|sqlite3?|db)$'
 

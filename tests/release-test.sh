@@ -242,7 +242,10 @@ printf '# Secret Project\n\nSee [the guide](docs/guide.md).\n' >"$fx_secret/READ
 printf 'MIT-style test license\n' >"$fx_secret/LICENSE"
 printf 'node_modules/\n' >"$fx_secret/.gitignore"
 printf '{\n  "name": "secret-project"\n}\n' >"$fx_secret/package.json"
-printf 'aws_access_key_id = AKIA1234567890ABCDEF\n' >"$fx_secret/leak.txt"
+# Composed the way tests/run-tests.sh does, so the kit's own repo stays clean
+# when it is scanned with itself (the literal never appears in this file).
+aws_test_key="AKIA""1234567890ABCDEF"
+printf 'aws_access_key_id = %s\n' "$aws_test_key" >"$fx_secret/leak.txt"
 git -C "$fx_secret" init -q >/dev/null 2>&1
 git -C "$fx_secret" add -A >/dev/null 2>&1
 
@@ -457,10 +460,10 @@ done
 
 # --- secret values never reach the JSON output --------------------------------
 assert_absent "secret value absent from the Bash JSON" \
-    "$work/out/$(safe_name "tar-bash-strict-secret").out" "AKIA1234567890ABCDEF"
+    "$work/out/$(safe_name "tar-bash-strict-secret").out" "$aws_test_key"
 if [ -n "$PS_EXE" ]; then
     assert_absent "secret value absent from the PowerShell JSON" \
-        "$work/out/$(safe_name "tar-ps-strict-secret").out" "AKIA1234567890ABCDEF"
+        "$work/out/$(safe_name "tar-ps-strict-secret").out" "$aws_test_key"
 fi
 
 printf '\n'

@@ -209,7 +209,8 @@ The PowerShell suite also runs the Bash port's JSON output against the same
 fixture and compares findings, checklist and exit code. GitHub Actions runs
 the Bash suite on Ubuntu and Windows, the same suite on macOS under `/bin/bash`
 (the Bash 3.2 Apple ships), and the PowerShell suite on Windows; see
-`.github/workflows/ci.yml`.
+`.github/workflows/ci.yml`. That workflow also scans this repository with the
+kit itself and fails if the scan reports a secret or a documentation drift.
 
 ## Release artifacts
 

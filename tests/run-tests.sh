@@ -69,6 +69,7 @@ npm_token="npm_""abcdefghijklmnopqrstuvwxyz0123456789"
 printf 'charge with %s\n' "$stripe_key"                    >"$tmp/sec/stripe.txt"
 printf '//registry.npmjs.org/:_authToken=%s\n' "$npm_token" >"$tmp/sec/npmrc.txt"
 printf 'run npm_install_please now\n'                      >"$tmp/sec/npm-word.txt"
+printf 'api_key=$MY_API_TOKEN\n'                           >"$tmp/sec/ref.txt"
 hits=$(find_matches "$tmp/sec" "secrets")
 assert_match    "AWS access key detected"        "$hits" "AWS access key"
 assert_match    "credential assignment detected" "$hits" "credential assignment -> aws-secret.txt"
@@ -79,6 +80,7 @@ assert_no_match "placeholder value not flagged"  "$hits" "placeholder.txt"
 assert_match    "Stripe live key detected"        "$hits" "Stripe live key -> stripe.txt"
 assert_match    "npm token detected"              "$hits" "npm token -> npmrc.txt"
 assert_no_match "npm-like word not flagged"       "$hits" "npm-word.txt"
+assert_no_match "variable value not flagged"     "$hits" "ref.txt"
 
 # --- 5. personal path detection -------------------------------------------------
 win_user="C:""\Users\ean\Documents\report.docx"

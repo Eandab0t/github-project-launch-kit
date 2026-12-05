@@ -70,6 +70,7 @@ try {
     Set-Content (Join-Path $sec "stripe.txt")   "charge with $stripeKey"
     Set-Content (Join-Path $sec "npmrc.txt")    "//registry.npmjs.org/:_authToken=$npmToken"
     Set-Content (Join-Path $sec "npm-word.txt") "run npm_install_please now"
+    Set-Content (Join-Path $sec "ref.txt")      'api_key=$MY_API_TOKEN'
     $hits = @(Find-Secrets $sec)
     Assert "AWS access key detected"       (@($hits | Where-Object { $_ -match "AWS access key" }).Count -gt 0)
     Assert "credential assignment detected" (@($hits | Where-Object { $_ -match "credential assignment" -and $_ -match "aws-secret.txt" }).Count -gt 0)
@@ -80,6 +81,7 @@ try {
     Assert "Stripe live key detected" (@($hits | Where-Object { $_ -match "Stripe live key" -and $_ -match "stripe\.txt" }).Count -gt 0)
     Assert "npm token detected" (@($hits | Where-Object { $_ -match "npm token" -and $_ -match "npmrc\.txt" }).Count -gt 0)
     Assert "npm-like word not flagged" (@($hits | Where-Object { $_ -match "npm-word\.txt" }).Count -eq 0)
+    Assert "variable value not flagged" (@($hits | Where-Object { $_ -match "ref\.txt" }).Count -eq 0)
 
     # --- 5. personal path detection ---------------------------------------------
     $pp = Join-Path $tmp "pp"; New-Item -ItemType Directory $pp | Out-Null

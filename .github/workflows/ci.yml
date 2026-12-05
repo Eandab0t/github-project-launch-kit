@@ -46,6 +46,31 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
 
+  # The kit's value is precision, so its own repository has to survive its own
+  # scan. Secrets and documentation drift gate this job; the personal-path
+  # warnings are the portable-path examples the README prints on purpose.
+  self-scan:
+    name: Self-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan the kit with itself
+        shell: bash
+        run: |
+          bash launch-kit.sh --json > self-scan.json || true
+          if grep -qF '"category": "secrets"' self-scan.json; then
+            echo '::error::the kit reports secrets in its own repository'
+            grep -F '"category": "secrets"' self-scan.json
+            exit 1
+          fi
+          if grep -qF '"category": "documentation"' self-scan.json; then
+            echo '::error::the kit reports documentation drift in its own repository'
+            grep -F '"category": "documentation"' self-scan.json
+            exit 1
+          fi
+          echo 'self-scan: no secret or documentation findings'
+
   package:
     name: Release artifacts
     needs: [bash, powershell]
