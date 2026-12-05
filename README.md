@@ -222,7 +222,8 @@ bash tests/release-test.sh
 
 That extracts both of them into a temporary folder and runs the documented
 examples from the extracted copies, so it catches a stale or incomplete
-archive that the source suites cannot see. Both archives are checked for the
+archive that the source suites cannot see. Both archives are checked against
+their published `.sha256` sidecars before anything is extracted, then for the
 same files, the dry run on the current folder (exit `1` outside a repo), and
 `--path` on a clean repository (exit `0`) through both ports. The tar.gz then
 covers the full gate: exit `0`/`2`/`1` for six fixtures through both ports,

@@ -58,29 +58,77 @@ if [ ! -f "$archive_tar" ]; then
         "$archive_tar" >&2
     exit 1
 fi
+artifacts="tar"
+have_zip=0
+if [ -f "$archive_zip" ]; then have_zip=1; fi
+unzip_ok=0
+if command -v unzip >/dev/null 2>&1; then unzip_ok=1; fi
+if [ "$have_zip" = 1 ] && [ "$unzip_ok" = 1 ]; then artifacts="tar zip"; fi
+
+printf 'release artifacts: %s (%s)\n' "$name" "$artifacts"
+
+# --- checksums published next to the archives ---------------------------------
+# Checked before anything is extracted: an archive that does not match its
+# published .sha256 is not the release, so the gate stops there.
+hash_cmd=""
+if command -v sha256sum >/dev/null 2>&1; then
+    hash_cmd=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+    hash_cmd=shasum
+fi
+
+check_sidecar() {  # archive sidecar
+    local archive=$1 sidecar=$2 expected actual
+    if [ -z "$hash_cmd" ]; then
+        skipmsg "checksum of ${archive##*/} not verified (no sha256sum or shasum available)"
+        return
+    fi
+    if [ ! -f "$sidecar" ]; then
+        failmsg "missing checksum sidecar ${sidecar##*/} (release.sh writes one next to each archive)"
+        return
+    fi
+    expected=$(awk 'NR == 1 { print $1 }' "$sidecar" 2>/dev/null)
+    if [ -z "$expected" ]; then
+        failmsg "${sidecar##*/} has no digest on its first line"
+        return
+    fi
+    if [ "$hash_cmd" = sha256sum ]; then
+        actual=$(sha256sum "$archive" | awk '{ print $1 }')
+    else
+        actual=$(shasum -a 256 "$archive" | awk '{ print $1 }')
+    fi
+    if [ "$expected" = "$actual" ]; then
+        okmsg "${archive##*/} matches ${sidecar##*/}"
+    else
+        failmsg "${archive##*/} does not match ${sidecar##*/} (expected $expected, got $actual)"
+    fi
+}
+
+check_sidecar "$archive_tar" "$archive_tar.sha256"
+if [ "$have_zip" = 1 ]; then check_sidecar "$archive_zip" "$archive_zip.sha256"; fi
+if [ "$f" -gt 0 ]; then
+    printf '\n%s release check(s) failed; stopped before extracting a mismatched archive\n' "$f"
+    exit 1
+fi
+
 cp "$archive_tar" "$work/$name.tar.gz"
 ( cd "$work/tar" && tar -xzf "../$name.tar.gz" ) || {
     printf 'release-test: could not extract %s\n' "${archive_tar##*/}" >&2
     exit 1
 }
-artifacts="tar"
-
-if [ -f "$archive_zip" ]; then
+if [ "$have_zip" = 1 ]; then
     cp "$archive_zip" "$work/$name.zip"
-    if command -v unzip >/dev/null 2>&1; then
+    if [ "$unzip_ok" = 1 ]; then
         ( cd "$work/zip" && unzip -q "../$name.zip" ) || {
             printf 'release-test: could not extract %s\n' "${archive_zip##*/}" >&2
             exit 1
         }
-        artifacts="tar zip"
     else
         skipmsg "zip archive not verified (no unzip available)"
     fi
 else
     skipmsg "zip archive not verified (dist has no zip; release.sh had no zip tool)"
 fi
-
-printf 'release artifacts: %s (%s)\n' "$name" "$artifacts"
 
 artifact() { printf '%s/%s/%s' "$work" "$1" "$name"; }
 
