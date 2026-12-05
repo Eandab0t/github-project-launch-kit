@@ -23,6 +23,19 @@ jobs:
         shell: bash
         run: bash tests/run-tests.sh
 
+  # macOS ships Bash 3.2 at /bin/bash, and the suite infers that target from a static
+  # guard. Running it with the real shell executes the claim instead of describing it.
+  bash-macos:
+    name: Bash 3.2 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show the shell under test
+        run: /bin/bash --version | head -1
+      - name: Run Bash suite under /bin/bash
+        run: /bin/bash tests/run-tests.sh
+
   powershell:
     name: PowerShell (windows-latest)
     runs-on: windows-latest
