@@ -292,3 +292,9 @@ MIT, see `LICENSE`.
 
 `..\gh-guard` applies the same three GitHub guards to any repo you own.
 This tool checks a folder *before* launch; gh-guard hardens repos *after*.
+
+## Deskwell storefront
+
+A [Gumroad product page](https://eandab0t.gumroad.com/l/woafqo) is being prepared and is not currently available for purchase or download.
+
+[Browse Deskwell's software catalog](https://eandab0t.gumroad.com).
