@@ -419,7 +419,19 @@ try {
     Assert "secrets: example env not flagged" (@($credOut | Where-Object { $_ -like "*.env.example" }).Count -eq 0)
 
     # --- 17. JSON parity with the Bash port -------------------------------------
+    # "bash" on Windows can be the WSL launcher with no distro installed: it exists,
+    # so Test-CommandAvailable passes, but it prints its own help text instead of
+    # running the script and the JSON parity checks choke on it. Only run them when
+    # bash actually executes.
+    $bashUsable = $false
     if (Test-CommandAvailable "bash") {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & bash -c "exit 0" *> $null
+        $bashUsable = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prev
+    }
+    if ($bashUsable) {
         $feature = Join-Path $tmp "feature-parity"
         New-Item -ItemType Directory (Join-Path $feature "docs") -Force | Out-Null
         New-Item -ItemType Directory (Join-Path $feature "scripts") -Force | Out-Null
